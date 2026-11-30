@@ -42,15 +42,19 @@ type plexItem struct {
 	GUID                 string     `json:"guid" xml:"guid,attr"`
 	GUIDs                []plexGUID `json:"Guid" xml:"Guid"`
 	GrandparentRatingKey string     `json:"grandparentRatingKey" xml:"grandparentRatingKey,attr"`
+	GrandparentKey       string     `json:"grandparentKey" xml:"grandparentKey,attr"`
 	GrandparentTitle     string     `json:"grandparentTitle" xml:"grandparentTitle,attr"`
 	GrandparentGUID      string     `json:"grandparentGuid" xml:"grandparentGuid,attr"`
 	GrandparentGUIDs     []plexGUID `json:"GrandparentGuid"`
-	ParentIndex          int        `json:"parentIndex" xml:"parentIndex,attr"`
-	Index                int        `json:"index" xml:"index,attr"`
-	ViewCount            int        `json:"viewCount" xml:"viewCount,attr"`
-	LastViewedAt         int64      `json:"lastViewedAt" xml:"lastViewedAt,attr"`
-	ViewOffset           int64      `json:"viewOffset" xml:"viewOffset,attr"`
-	Duration             int64      `json:"duration" xml:"duration,attr"`
+	// GrandparentYear is not a Plex field. It is filled from the show row so
+	// Silo can use the series year when no external ID matches.
+	GrandparentYear int   `json:"-" xml:"-"`
+	ParentIndex     int   `json:"parentIndex" xml:"parentIndex,attr"`
+	Index           int   `json:"index" xml:"index,attr"`
+	ViewCount       int   `json:"viewCount" xml:"viewCount,attr"`
+	LastViewedAt    int64 `json:"lastViewedAt" xml:"lastViewedAt,attr"`
+	ViewOffset      int64 `json:"viewOffset" xml:"viewOffset,attr"`
+	Duration        int64 `json:"duration" xml:"duration,attr"`
 }
 
 // plexNumericID accepts Plex's numeric account IDs whether the server encodes
@@ -94,6 +98,7 @@ type plexContainer struct {
 	MediaContainer struct {
 		Size              int        `json:"size" xml:"size,attr"`
 		TotalSize         int        `json:"totalSize" xml:"totalSize,attr"`
+		Offset            int        `json:"offset" xml:"offset,attr"`
 		MachineIdentifier string     `json:"machineIdentifier" xml:"machineIdentifier,attr"`
 		Metadata          []plexItem `json:"Metadata" xml:"Metadata"`
 		Directory         []struct {

@@ -102,8 +102,8 @@ func TestLegacyWatchedCursorTriggersFullSnapshot(t *testing.T) {
 		t.Fatalf("complete = %t, items = %+v; want a full snapshot", complete, items)
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(next)
-	if err != nil || !strings.HasPrefix(string(decoded), "v2:") {
-		t.Fatalf("next cursor = %q (%s), want a v2 cursor", next, decoded)
+	if err != nil || !strings.HasPrefix(string(decoded), "v3:") {
+		t.Fatalf("next cursor = %q (%s), want a v3 cursor", next, decoded)
 	}
 	if value, err := decodeRemoteStateCursor(next); err != nil || value != 1700000000 {
 		t.Fatalf("decoded cursor = %d, %v", value, err)
@@ -162,6 +162,80 @@ func TestWatchedDeltaImportsHomeEpisode(t *testing.T) {
 	}
 	if len(historyQueries) != 2 || historyQueries[0] != "777" || historyQueries[1] != "888" {
 		t.Fatalf("history queries = %v", historyQueries)
+	}
+}
+
+// TestWatchedDeltaUsesFilteredLibraryQuery covers the incremental path: Plex
+// is asked only for items at or after the cursor instead of a full traversal.
+func TestWatchedDeltaUsesFilteredLibraryQuery(t *testing.T) {
+	requests := []string{}
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/status/sessions/history/all":
+			requests = append(requests, "history")
+			body := `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"10","viewedAt":200}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		case "/library/all":
+			requests = append(requests, "library:"+req.URL.Query().Get("lastViewedAt>>"))
+			body := `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"10","type":"movie","title":"Heat","viewCount":1,"lastViewedAt":200,"guid":"imdb://tt0113277","Guid":[{"id":"imdb://tt0113277"}]}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		default:
+			return nil, io.ErrUnexpectedEOF
+		}
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	target := plexAccount{machineID: "machine", url: "https://plex.test", pmsToken: "token"}
+	items, next, complete, warnings, err := s.buildWatchedDelta(context.Background(), target, encodeRemoteStateCursor(150))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if complete || len(items) != 1 || len(warnings) != 0 {
+		t.Fatalf("complete = %t, items = %+v, warnings = %v", complete, items, warnings)
+	}
+	if len(requests) != 2 || requests[0] != "history" || requests[1] != "library:149" {
+		t.Fatalf("requests = %v, want history then a filtered library query at 149", requests)
+	}
+	if value, err := decodeRemoteStateCursor(next); err != nil || value != 200 {
+		t.Fatalf("next cursor = %d, %v", value, err)
+	}
+}
+
+// TestWatchedDeltaHydratesEpisodeSeriesFromMetadata covers servers whose show
+// listing omits GUIDs: the episode is hydrated from the show's metadata and
+// carries the series year Silo uses as a last-resort match.
+func TestWatchedDeltaHydratesEpisodeSeriesFromMetadata(t *testing.T) {
+	metadataLookups := 0
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/status/sessions/history/all":
+			body := `{"MediaContainer":{"offset":0,"totalSize":0,"Metadata":[]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		case "/library/all":
+			body := `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"100","type":"episode","title":"Good News About Hell","grandparentRatingKey":"50","grandparentGuid":"plex://show/abc","grandparentTitle":"Severance","parentIndex":1,"index":1,"viewCount":1,"lastViewedAt":200,"guid":"plex://episode/def","Guid":[{"id":"tvdb://9000001"}]}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		case "/library/metadata/50":
+			metadataLookups++
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"50","type":"show","title":"Severance","year":2022,"guid":"plex://show/abc","Guid":[{"id":"imdb://tt11280740"},{"id":"tmdb://95396"},{"id":"tvdb://371980"}]}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		default:
+			return nil, io.ErrUnexpectedEOF
+		}
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	target := plexAccount{machineID: "machine", url: "https://plex.test", pmsToken: "token"}
+	items, _, _, warnings, err := s.buildWatchedDelta(context.Background(), target, encodeRemoteStateCursor(150))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 || len(items) != 1 {
+		t.Fatalf("items = %+v, warnings = %v", items, warnings)
+	}
+	media := items[0].GetMedia()
+	if media.GetSeriesExternalIds()["tvdb"] != "371980" || media.GetSeriesYear() != 2022 || media.GetSeasonNumber() != 1 || media.GetEpisodeNumber() != 1 {
+		t.Fatalf("episode media = %+v", media)
+	}
+	if metadataLookups != 1 {
+		t.Fatalf("show metadata lookups = %d, want 1", metadataLookups)
 	}
 }
 
@@ -487,7 +561,7 @@ func TestWatchSyncListRemoteStatePagination(t *testing.T) {
 		t.Fatalf("activity = %+v; want a Plex import entry", state.Activity)
 	}
 	s.http.Transport = historyFixtureTransport(func(request *http.Request) (*http.Response, error) {
-		if request.URL.Path == "/library/sections" {
+		if request.URL.Path == "/library/all" {
 			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{"30"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}
 		return base.RoundTrip(request)

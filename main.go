@@ -12,7 +12,7 @@ import (
 //go:embed manifest.json
 var manifestJSON []byte
 
-var version = "0.1.0-rc3"
+var version = "0.1.0-rc4"
 
 func main() {
 	server := provider.NewServer(nil)

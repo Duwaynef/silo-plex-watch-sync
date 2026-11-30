@@ -39,6 +39,10 @@ After an upgrade that changes watched-state interpretation, the plugin asks
 Silo for one complete Plex snapshot instead of resuming the stored cursor. The
 snapshot is idempotent and re-imports items an earlier release skipped.
 
+After that snapshot, watched import asks Plex only for items whose
+`lastViewedAt` is at or after the cursor. Progress import still reads the full
+library because Plex exposes no progress-change history.
+
 ## Idempotence and retries
 
 - **Webhook deliveries** are deduplicated by payload bytes for 24 hours, with at most 512 receipts.

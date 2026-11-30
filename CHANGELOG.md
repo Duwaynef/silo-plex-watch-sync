@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc4] - 2026-11-30
+
+### Changed
+
+- Watched imports ask Plex only for items at or after the stored cursor
+  instead of traversing the whole library on every scheduled sync.
+- A short-lived library cache is shared by the watched and progress passes.
+
+### Fixed
+
+- Episodes whose show GUID array is missing from the section listing are
+  hydrated from the show metadata, and imported episode media now carries the
+  series year for Silo's title/year fallback.
+- Remote-state diagnostics include bounded item samples so a specific title
+  can be traced through the import.
+
+### Notes
+
+- The watched cursor moves to v3: the first sync after upgrading performs one
+  more idempotent full snapshot so previously skipped episodes are served
+  again.
+
 ## [0.1.0-rc3] - 2026-11-30
 
 ### Fixed
@@ -52,6 +74,7 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc4]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc4
 [0.1.0-rc3]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc3
 [0.1.0-rc2]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc2
 [0.1.0-rc1]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc1

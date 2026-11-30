@@ -37,6 +37,10 @@ type Server struct {
 	// re-reading and re-validating the mapping inside every write path.
 	adminWrites      sync.Mutex
 	mu               sync.Mutex
+	libraryCacheMu   sync.Mutex
+	libraryCache     map[string]plexLibraryCacheEntry
+	seriesMu         sync.Mutex
+	seriesCache      map[string]plexSeriesCacheEntry
 	remoteStateMu    sync.Mutex
 	remoteStatePages map[string]watchSyncRemoteTraversal
 	limiters         map[string]*limiter

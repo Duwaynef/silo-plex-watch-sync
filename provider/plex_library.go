@@ -92,6 +92,9 @@ func (s *Server) readPlexLibrary(ctx context.Context, a plexAccount) (items []pl
 			}
 		}
 	}
+	for _, warning := range s.hydrateEpisodeSeriesIDs(ctx, a, items) {
+		s.logger.DebugContext(ctx, "Plex episode series hydration incomplete", "component", "plex_library", "operation", "hydrate_series", "plex_account_id", a.plexAccountID, "reason", warning)
+	}
 	return items, nil
 }
 
@@ -165,21 +168,126 @@ func (s *Server) readPlexSection(ctx context.Context, a plexAccount, sectionKey,
 	return items, nil
 }
 
+var errPlexWatchedFilterUnsupported = errors.New("plex watched filter is unavailable")
+
+// readPlexWatchedSince asks Plex for the items whose lastViewedAt is at or
+// after the cursor instead of traversing the whole library. Older servers that
+// reject the filter return errPlexWatchedFilterUnsupported so the caller can
+// fall back to a full traversal.
+func (s *Server) readPlexWatchedSince(ctx context.Context, target plexAccount, since int64) ([]plexItem, error) {
+	if since <= 0 {
+		return nil, errors.New("invalid watched cursor")
+	}
+	var items []plexItem
+	seenPages := make(map[string]bool)
+	offset := 0
+	var expectedTotal int
+	for page := 0; page < maxPages; page++ {
+		q := url.Values{
+			"includeGuids":           {"1"},
+			"lastViewedAt>>":         {strconv.FormatInt(since-1, 10)},
+			"sort":                   {"lastViewedAt:asc"},
+			"X-Plex-Container-Start": {strconv.Itoa(offset)},
+			"X-Plex-Container-Size":  {strconv.Itoa(pageSize)},
+		}
+		var pageData plexContainer
+		if err := s.request(ctx, http.MethodGet, target.url+"/library/all", target.pmsToken, q, nil, &pageData); err != nil {
+			var status *statusError
+			if errors.As(err, &status) && (status.status == http.StatusBadRequest || status.status == http.StatusNotFound || status.status == http.StatusUnprocessableEntity) {
+				return nil, errPlexWatchedFilterUnsupported
+			}
+			return nil, err
+		}
+		rows := pageData.MediaContainer.Metadata
+		total := pageData.MediaContainer.TotalSize
+		if total < 0 {
+			return nil, errors.New("plex returned an invalid watched total")
+		}
+		if total > 0 {
+			if expectedTotal > 0 && total != expectedTotal {
+				return nil, errors.New("plex watched listing changed during pagination")
+			}
+			expectedTotal = total
+		}
+		if len(rows) == 0 {
+			if total > 0 && offset < total {
+				return nil, errors.New("partial empty watched listing returned by Plex")
+			}
+			break
+		}
+		if len(rows) > pageSize {
+			return nil, errors.New("the Plex watched response exceeded the requested page size")
+		}
+		sig := strings.Join(ratingKeys(rows), ",")
+		if sig == "" || seenPages[sig] {
+			return nil, errors.New("repeated or empty watched listing page returned by Plex")
+		}
+		seenPages[sig] = true
+		for _, item := range rows {
+			if item.RatingKey == "" {
+				return nil, errors.New("missing stable key for a Plex watched item")
+			}
+			if item.ViewCount <= 0 || item.Type != "movie" && item.Type != "episode" {
+				continue
+			}
+			items = append(items, item)
+			if len(items) > maxItems {
+				return nil, errors.New("the Plex watched state exceeds the host item limit")
+			}
+		}
+		offset += len(rows)
+		if total > 0 && offset >= total {
+			break
+		}
+		if total <= 0 && len(rows) < pageSize {
+			break
+		}
+		if page == maxPages-1 {
+			return nil, errors.New("exceeded the Plex watched listing page limit")
+		}
+	}
+	for _, warning := range s.hydrateEpisodeSeriesIDs(ctx, target, items) {
+		s.logger.DebugContext(ctx, "Plex episode series hydration incomplete", "component", "plex_library", "operation", "hydrate_watched", "plex_account_id", target.plexAccountID, "reason", warning)
+	}
+	return items, nil
+}
+
 // attachSeriesExternalIDs fills an episode's series GUIDs from its show.
 // Plex's library listing returns only the episode's own GUID array; the
 // grandparent GUID is a Plex agent URI such as "plex://show/..." that carries
 // no IMDb, TMDB or TVDB identifier. Without the show's GUIDs every episode is
 // skipped during import.
 func attachSeriesExternalIDs(episode *plexItem, shows map[string]plexItem) {
-	if episode.Type != "episode" || episode.GrandparentRatingKey == "" {
+	if episode.Type != "episode" {
 		return
 	}
-	show, ok := shows[episode.GrandparentRatingKey]
+	show, ok := shows[plexSeriesRatingKey(*episode)]
 	if !ok {
 		return
 	}
+	attachShowExternalIDs(episode, show)
+}
+
+// plexSeriesRatingKey returns the show's rating key. Plex normally supplies
+// grandparentRatingKey; older payloads only carry the equivalent
+// grandparentKey path such as "/library/metadata/1234".
+func plexSeriesRatingKey(episode plexItem) string {
+	if key := strings.TrimSpace(episode.GrandparentRatingKey); key != "" {
+		return key
+	}
+	key := strings.TrimRight(strings.TrimSpace(episode.GrandparentKey), "/")
+	if index := strings.LastIndexByte(key, '/'); index >= 0 {
+		return key[index+1:]
+	}
+	return key
+}
+
+func attachShowExternalIDs(episode *plexItem, show plexItem) {
 	if episode.GrandparentTitle == "" {
 		episode.GrandparentTitle = show.Title
+	}
+	if episode.GrandparentYear <= 0 {
+		episode.GrandparentYear = show.Year
 	}
 	ids, conflict := strictPlexExternalIDs(episode.GrandparentGUID, episode.GrandparentGUIDs)
 	if conflict || !ids.empty() {

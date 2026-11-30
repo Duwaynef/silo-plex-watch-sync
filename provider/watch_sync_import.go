@@ -157,8 +157,80 @@ func (s *Server) ListRemoteState(ctx context.Context, req *pluginv1.WatchSyncLis
 		traversal.pageResponse = proto.Clone(response).(*pluginv1.WatchSyncListRemoteStateResponse)
 		s.updateWatchSyncRemotePage(pageToken, traversal)
 	}
-	s.logger.InfoContext(ctx, "Plex remote watch state page served", "component", "watch_sync_import", "operation", "list_remote_state", "state_kind", watchSyncRemoteKindName(kind), "plex_account_id", key.PlexAccountID, "silo_user_id", key.UserID, "silo_profile_id", key.ProfileID, "cursor_present", req.GetCursor() != "", "page", start/pageSize+1, "items", end-start, "warnings", len(response.GetWarnings()), "complete_snapshot", response.GetCompleteSnapshot())
+	s.logger.InfoContext(ctx, "Plex remote watch state page served",
+		"component", "watch_sync_import", "operation", "list_remote_state",
+		"state_kind", watchSyncRemoteKindName(kind), "plex_account_id", key.PlexAccountID,
+		"silo_user_id", key.UserID, "silo_profile_id", key.ProfileID,
+		"cursor_present", req.GetCursor() != "", "page", start/pageSize+1,
+		"items", end-start, "warnings", len(response.GetWarnings()),
+		"item_samples", watchSyncItemSamples(response.GetItems(), 3),
+		"series_samples", watchSyncSeriesSamples(response.GetItems(), 5),
+		"warning_samples", stringSamples(response.GetWarnings(), 3),
+		"complete_snapshot", response.GetCompleteSnapshot())
 	return response, nil
+}
+
+func watchSyncItemSamples(items []*pluginv1.WatchSyncRemoteState, limit int) []string {
+	samples := make([]string, 0, limit)
+	for _, item := range items {
+		if len(samples) >= limit {
+			break
+		}
+		samples = append(samples, describeWatchSyncState(item))
+	}
+	return samples
+}
+
+func describeWatchSyncState(item *pluginv1.WatchSyncRemoteState) string {
+	if item == nil {
+		return ""
+	}
+	media := item.GetMedia()
+	if media == nil {
+		return item.GetProviderItemKey()
+	}
+	switch media.GetMediaType() {
+	case pluginv1.WatchSyncMediaType_WATCH_SYNC_MEDIA_TYPE_EPISODE:
+		return fmt.Sprintf("%s S%02dE%02d (%s)", media.GetSeriesTitle(), media.GetSeasonNumber(), media.GetEpisodeNumber(), item.GetProviderItemKey())
+	case pluginv1.WatchSyncMediaType_WATCH_SYNC_MEDIA_TYPE_MOVIE:
+		return fmt.Sprintf("%s (%s)", media.GetTitle(), item.GetProviderItemKey())
+	default:
+		return item.GetProviderItemKey()
+	}
+}
+
+func stringSamples(values []string, limit int) []string {
+	if len(values) <= limit {
+		return values
+	}
+	return values[:limit]
+}
+
+func watchSyncSeriesSamples(items []*pluginv1.WatchSyncRemoteState, limit int) []string {
+	counts := make(map[string]int)
+	for _, item := range items {
+		media := item.GetMedia()
+		if media == nil || media.GetMediaType() != pluginv1.WatchSyncMediaType_WATCH_SYNC_MEDIA_TYPE_EPISODE {
+			continue
+		}
+		title := strings.TrimSpace(media.GetSeriesTitle())
+		if title != "" {
+			counts[title]++
+		}
+	}
+	series := make([]string, 0, len(counts))
+	for title := range counts {
+		series = append(series, title)
+	}
+	sort.Strings(series)
+	if len(series) > limit {
+		series = series[:limit]
+	}
+	samples := make([]string, 0, len(series))
+	for _, title := range series {
+		samples = append(samples, fmt.Sprintf("%s (%d)", title, counts[title]))
+	}
+	return samples
 }
 
 func requestedRemoteStateKind(kinds []pluginv1.WatchSyncRemoteStateKind) (pluginv1.WatchSyncRemoteStateKind, bool) {
@@ -332,7 +404,10 @@ func (s *Server) storeWatchSyncRemotePage(traversal watchSyncRemoteTraversal) (s
 }
 
 func (s *Server) buildWatchSyncRemoteState(ctx context.Context, target plexAccount, kind pluginv1.WatchSyncRemoteStateKind, cursor string) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
-	library, err := s.readPlexLibrary(ctx, target)
+	if kind == pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED && !remoteStateCursorNeedsSnapshot(cursor) {
+		return s.buildWatchedDelta(ctx, target, cursor)
+	}
+	library, err := s.cachedPlexLibrary(ctx, target)
 	if err != nil {
 		return nil, "", false, nil, err
 	}
@@ -349,17 +424,107 @@ func (s *Server) buildWatchSyncRemoteState(ctx context.Context, target plexAccou
 		items, warnings, nextCursor := progressRemoteStates(target, library, s.now())
 		return items, nextCursor, true, warnings, nil
 	}
-	if remoteStateCursorNeedsSnapshot(cursor) {
-		items, warnings, watermark := watchedSnapshotRemoteStates(target, library, s.now().Unix())
-		return items, encodeRemoteStateCursor(watermark), true, warnings, nil
-	}
+	items, warnings, watermark := watchedSnapshotRemoteStates(target, library, s.now().Unix())
+	return items, encodeRemoteStateCursor(watermark), true, warnings, nil
+}
+
+// buildWatchedDelta reads only Plex items whose lastViewedAt is at or after
+// the stored cursor. This avoids a full library traversal on every scheduled
+// sync while keeping a complete snapshot for first-time imports.
+func (s *Server) buildWatchedDelta(ctx context.Context, target plexAccount, cursor string) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
 	watermark, err := decodeRemoteStateCursor(cursor)
 	if err != nil {
 		return nil, "", false, nil, errors.New("invalid WATCHED cursor")
 	}
 	rows, err := s.readPlexHistoryDelta(ctx, target)
 	if err != nil {
-		return nil, "", false, nil, err
+		// History is a supplementary source; the filtered library listing
+		// still carries every watched item. Do not fail the import because one
+		// history endpoint is unavailable for this profile.
+		s.logger.WarnContext(ctx, "Plex history delta could not be read; continuing with library state", "component", "watch_sync_import", "operation", "read_history", "plex_account_id", target.plexAccountID, "error", safeDiagnosticCause(err.Error()))
+		rows = nil
+	}
+	library, err := s.readPlexWatchedSince(ctx, target, watermark)
+	if err != nil {
+		if !errors.Is(err, errPlexWatchedFilterUnsupported) {
+			return nil, "", false, nil, err
+		}
+		full, fullErr := s.cachedPlexLibrary(ctx, target)
+		if fullErr != nil {
+			return nil, "", false, nil, fullErr
+		}
+		return watchedDeltaFromLibrary(target, full, watermark, rows)
+	}
+	return watchedDeltaFromFilteredLibrary(ctx, s, target, library, watermark, rows)
+}
+
+func watchedDeltaFromLibrary(target plexAccount, library []plexItem, watermark int64, rows []plexHistoryDeltaRow) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
+	byRatingKey := make(map[string]plexItem, len(library))
+	for _, item := range library {
+		if item.RatingKey != "" {
+			byRatingKey[item.RatingKey] = item
+		}
+	}
+	items, warnings, newest := aggregatePlexHistoryDelta(rows, byRatingKey, watermark, target.machineID)
+	libraryItems, libraryWarnings, libraryNewest := watchedLibraryDelta(target, library, watermark)
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		seen[item.GetProviderItemKey()] = true
+	}
+	for _, item := range libraryItems {
+		if !seen[item.GetProviderItemKey()] {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].GetProviderItemKey() < items[j].GetProviderItemKey() })
+	warnings = append(warnings, libraryWarnings...)
+	if libraryNewest > newest {
+		newest = libraryNewest
+	}
+	if newest < watermark {
+		newest = watermark
+	}
+	return items, encodeRemoteStateCursor(newest), false, warnings, nil
+}
+
+func watchedDeltaFromFilteredLibrary(ctx context.Context, s *Server, target plexAccount, library []plexItem, watermark int64, rows []plexHistoryDeltaRow) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
+	byRatingKey := make(map[string]plexItem, len(library))
+	for _, item := range library {
+		if item.RatingKey != "" {
+			byRatingKey[item.RatingKey] = item
+		}
+	}
+	// A rewatch can add a history row for an item whose filtered library row
+	// was read under a different page boundary. Resolve the small remainder
+	// directly so its series identity and play count are complete.
+	missing := make([]string, 0, 20)
+	for _, row := range rows {
+		if row.RatingKey == "" {
+			continue
+		}
+		if _, ok := byRatingKey[row.RatingKey]; ok {
+			continue
+		}
+		if len(missing) >= 20 {
+			break
+		}
+		missing = append(missing, row.RatingKey)
+	}
+	fetched := make([]plexItem, 0, len(missing))
+	for _, ratingKey := range missing {
+		item, err := s.readPlexMetadataItemForAccount(ctx, target, ratingKey)
+		if err != nil {
+			continue
+		}
+		fetched = append(fetched, item)
+	}
+	for _, warning := range s.hydrateEpisodeSeriesIDs(ctx, target, fetched) {
+		s.logger.DebugContext(ctx, "Plex episode series hydration incomplete", "component", "watch_sync_import", "operation", "hydrate_series", "plex_account_id", target.plexAccountID, "reason", warning)
+	}
+	for _, item := range fetched {
+		if item.RatingKey != "" {
+			byRatingKey[item.RatingKey] = item
+		}
 	}
 	items, warnings, newest := aggregatePlexHistoryDelta(rows, byRatingKey, watermark, target.machineID)
 	libraryItems, libraryWarnings, libraryNewest := watchedLibraryDelta(target, library, watermark)
@@ -477,7 +642,9 @@ func combinedWatchSyncRemoteState(ctx context.Context, s *Server, target plexAcc
 // remoteStateCursorSchema is bumped when an installed plugin must re-read the
 // full Plex state instead of resuming an incremental cursor. A cursor is only
 // persisted by Silo after a successful import, so bumping it is crash-safe.
-const remoteStateCursorSchema = 2
+// v3 re-reads the library after series-year and show-GUID hydration were
+// added, so episodes skipped by earlier builds get another chance.
+const remoteStateCursorSchema = 3
 
 func encodeRemoteStateCursorVersion(version int, value int64) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("v%d:%d", version, value)))
@@ -739,6 +906,7 @@ func watchSyncMediaFromPlexItem(item plexItem) (*pluginv1.WatchSyncMedia, string
 	}
 	media.SeriesExternalIds = seriesIDs.asMap()
 	media.SeriesTitle = item.GrandparentTitle
+	media.SeriesYear = int32(max(item.GrandparentYear, 0))
 	media.SeasonNumber = int32(max(item.ParentIndex, 0))
 	media.EpisodeNumber = int32(item.Index)
 	return media, ""
