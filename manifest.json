@@ -1,0 +1,246 @@
+{
+  "plugin_id": "community.silo-plex-watch-sync",
+  "version": "0.1.0-rc1",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "arch": "amd64"
+    },
+    {
+      "os": "linux",
+      "arch": "arm64"
+    }
+  ],
+  "capabilities": [
+    {
+      "type": "event_consumer.v1",
+      "id": "plex-live-sync",
+      "display_name": "Plex live sync",
+      "description": "Synchronize live Silo playback and completed watches to mapped Plex shared-library accounts.",
+      "subscriptions": [
+        "session.started",
+        "session.paused",
+        "session.resumed",
+        "session.stopped"
+      ]
+    },
+    {
+      "type": "http_routes.v1",
+      "id": "plex-admin-sync"
+    },
+    {
+      "type": "watch_sync_provider.v1",
+      "id": "plex",
+      "display_name": "Plex",
+      "description": "Import Plex watched state and playback progress, and export Silo watched history to the Plex account mapped to this profile. Create a key for each mapping in Plex Watch Sync → Profiles; each Silo profile connects its own key from Settings → Watch Providers → Plex. Silo currently does not send unwatch removals to providers.",
+      "watch_sync_provider": {
+        "auth_methods": [
+          "WATCH_SYNC_AUTH_METHOD_API_KEY"
+        ],
+        "export_watched": true,
+        "export_unwatched": true,
+        "import_watched": true,
+        "import_progress": true,
+        "supported_media_types": [
+          "WATCH_SYNC_MEDIA_TYPE_MOVIE",
+          "WATCH_SYNC_MEDIA_TYPE_EPISODE"
+        ],
+        "external_id_namespaces": [
+          "imdb",
+          "tmdb",
+          "tvdb"
+        ],
+        "max_batch_size": 20
+      }
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "silo_admin",
+      "title": "Silo administrator API",
+      "description": "Credentials and internal API address used by the plugin to load Silo users and profiles and configure Plex → Silo live sync. HTTP is limited to private addresses and remains unencrypted; use it only on a trusted, isolated network.",
+      "json_schema": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"api_key\":{\"type\":\"string\"},\"api_origin\":{\"type\":\"string\",\"default\":\"http://localhost:8080\"}}}",
+      "admin_form": {
+        "fields": [
+          {
+            "key": "api_key",
+            "label": "Silo admin API key",
+            "description": "Stored encrypted by Silo. Needed to load users and profiles and configure Plex → Silo live sync.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true,
+            "required": false
+          },
+          {
+            "key": "api_origin",
+            "label": "Silo API address",
+            "description": "Address reachable from the plugin process. Defaults to the local Silo API at http://localhost:8080. For a separate container, use its internal hostname and port. HTTP is limited to private addresses but remains unencrypted; use it only on a trusted, isolated network.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "required": false,
+            "default_value": "http://localhost:8080"
+          }
+        ]
+      }
+    },
+    {
+      "key": "logging",
+      "title": "Plugin logging",
+      "description": "Choose the plugin log level. DEBUG adds synchronization flow and external HTTP metadata. Optional JSON payload capture is redacted and bounded, and is disabled by default.",
+      "json_schema": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"level\":{\"type\":\"string\",\"enum\":[\"debug\",\"info\",\"warn\",\"error\"],\"default\":\"info\"},\"capture_json_payloads\":{\"type\":\"boolean\",\"default\":false}}}",
+      "admin_form": {
+        "fields": [
+          {
+            "key": "level",
+            "label": "Log level",
+            "description": "DEBUG for investigations, INFO for normal operation. Changing this setting restarts the plugin process.",
+            "control": "ADMIN_FORM_CONTROL_SELECT",
+            "required": false,
+            "default_value": "info",
+            "options": [
+              {"value": "debug", "label": "DEBUG", "description": "Detailed operation and HTTP diagnostics."},
+              {"value": "info", "label": "INFO", "description": "Normal synchronization decisions and outcomes."},
+              {"value": "warn", "label": "WARN", "description": "External request failures and degraded behavior."},
+              {"value": "error", "label": "ERROR", "description": "Failed operation boundaries."}
+            ]
+          },
+          {
+            "key": "capture_json_payloads",
+            "label": "Capture redacted JSON API payloads",
+            "description": "Temporary diagnostic option. Requires DEBUG. Captures JSON request/response bodies up to 4 KiB after recursive secret redaction. Personal playback data can remain in the export. Disabled by default.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "required": false,
+            "default_value": false
+          }
+        ]
+      }
+    }
+  ],
+  "http_routes": [
+    {
+      "id": "plex-sync-page",
+      "method": "GET",
+      "path": "/admin/plex-sync",
+      "access": "admin",
+      "navigable": true,
+      "navigation_label": "Plex Watch Sync",
+      "navigation_kind": "admin"
+    },
+    {
+      "id": "plex-sync-config-get",
+      "method": "GET",
+      "path": "/admin/plex-sync/config",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-logs-get",
+      "method": "GET",
+      "path": "/admin/plex-sync/logs",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-config-post",
+      "method": "POST",
+      "path": "/admin/plex-sync/config",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-watch-key",
+      "method": "POST",
+      "path": "/admin/plex-sync/watch-key",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-silo-api",
+      "method": "POST",
+      "path": "/admin/plex-sync/silo-api",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-auth-start",
+      "method": "POST",
+      "path": "/admin/plex-sync/auth/start",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-auth-poll",
+      "method": "POST",
+      "path": "/admin/plex-sync/auth/poll",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-auth-select-server",
+      "method": "POST",
+      "path": "/admin/plex-sync/auth/select-server",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-profiles",
+      "method": "GET",
+      "path": "/admin/plex-sync/profiles",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-plex-accounts",
+      "method": "GET",
+      "path": "/admin/plex-sync/plex-accounts",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-plex-webhooks",
+      "method": "GET",
+      "path": "/admin/plex-sync/plex-webhooks",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-connection-check",
+      "method": "POST",
+      "path": "/admin/plex-sync/connection/check",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-connection-disconnect",
+      "method": "POST",
+      "path": "/admin/plex-sync/connection/disconnect",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-activity-clear",
+      "method": "POST",
+      "path": "/admin/plex-sync/activity/clear",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-incoming-webhook",
+      "method": "POST",
+      "path": "/plex-sync/webhook",
+      "access": "public"
+    },
+    {
+      "id": "plex-sync-inbound-get",
+      "method": "GET",
+      "path": "/admin/plex-sync/inbound",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-inbound-post",
+      "method": "POST",
+      "path": "/admin/plex-sync/inbound",
+      "access": "admin"
+    }
+  ],
+  "category": "Integrations",
+  "presentation": {
+    "display_name": "Plex Watch Sync for Silo",
+    "summary": "Sync playback between Silo and mapped Plex accounts, with live updates in both directions and historical Silo → Plex import.",
+    "description_markdown": "Plex Watch Sync maps Silo profiles to Plex accounts. Plex webhooks and Silo session events synchronize active playback in real time. Silo's native Watch Provider SDK handles scheduled import of Plex watched state and resume progress, and export of dated Silo watched history. The plugin creates profile-scoped watch-sync keys; only hashes are persisted. Matching uses IMDb/TMDB/TVDB IDs and never falls back to titles. Plex's dated scrobble parameter has undocumented behavior and is verified by read-back. The current Silo host does not emit unwatch events.",
+    "setup_markdown": "Configure the Silo admin API key and address under Admin → Plugins → Plex Watch Sync → Configuration to load profiles and configure Plex → Silo live webhook mappings. Authorize the Plex server owner, select the server, and save profile-to-account mappings. Create a connection key for each mapping in Profiles, then connect the corresponding key in that Silo profile under Settings → Watch Providers → Plex. This connection enables Silo's native watched-state and progress imports and watched-history export. Register the webhook URL in Plex Web for real-time session events. Keys are profile scoped; do not reuse another profile's key. The plugin does not run custom history catch-up or resume reconciliation. Inspect Activity and plugin logs for live delivery and write results. Shared Plex accounts can receive PMS writes but Plex.tv Watch History writes require an owner or Home account token.",
+      "homepage_url": "https://github.com/buzzromain/silo-plex-watch-sync",
+      "source_url": "https://github.com/buzzromain/silo-plex-watch-sync",
+      "support_url": "https://github.com/buzzromain/silo-plex-watch-sync/issues",
+      "changelog_url": "https://github.com/buzzromain/silo-plex-watch-sync/releases",
+    "publisher_name": "community",
+      "publisher_url": "https://github.com/buzzromain",
+    "license_spdx": "AGPL-3.0-or-later"
+  }
+}

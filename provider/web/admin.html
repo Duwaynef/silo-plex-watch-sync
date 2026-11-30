@@ -1,0 +1,94 @@
+<!doctype html>
+<html data-csrf-token="{{.CSRF}}" data-theme="{{.Theme}}" lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#141417" id="theme-color"><meta name="referrer" content="no-referrer"><link rel="icon" href="{{.PlexLogo}}">
+<title>Plex Watch Sync</title><style>{{.AdminFont}}
+{{.AdminStyles}}</style></head><body><a class="skip-link" href="#content">Skip to content</a>
+<div class="shell">
+<header class="page-header">
+  <div><a class="back-link" href="/admin/plugins"><span aria-hidden="true">←</span> Plugins</a>
+  <div class="page-title"><span class="plugin-icon"><img src="{{.PlexLogo}}" alt=""></span><div>
+    <h1>Plex Watch Sync</h1><p>Connect Silo profiles to Plex accounts to sync watch history, paused progress and live playback.</p>
+  </div></div></div>
+</header>
+<nav class="tabs" aria-label="Plex Watch Sync navigation"><a href="#overview" data-tab="overview">Overview</a><a href="#connection" data-tab="connection">Connections</a><a href="#mappings" data-tab="mappings">Profile mappings</a><a href="#live" data-tab="live">Live sync</a><a href="#activity" data-tab="activity">Activity</a></nav>
+<main id="content" tabindex="-1">
+<section id="panel-overview" class="overview-layout" aria-labelledby="overview-title">
+  <h2 id="overview-title" class="sr-only">Overview</h2>
+  <section id="overview-setup" class="card overview-setup" aria-labelledby="setup-title">
+    <div class="overview-heading"><div><h3 id="setup-title">Set up Plex Watch Sync</h3><p id="next-step" class="muted" role="status" aria-live="polite">Loading plugin settings…</p></div><a id="next-action" class="btn btn-primary" hidden></a><button id="retry-load" class="btn btn-secondary" type="button" hidden>Retry loading</button></div>
+    <ol id="setup-checklist" class="setup-checklist" hidden>
+      <li id="setup-plex"><span class="check-indicator" aria-hidden="true"></span><span>Connect Plex</span><small></small></li>
+      <li id="setup-profiles"><span class="check-indicator" aria-hidden="true"></span><span>Map a profile</span><small></small></li>
+      <li id="setup-live"><span class="check-indicator" aria-hidden="true"></span><span>Check live sync</span><small></small></li>
+    </ol>
+  </section>
+  <div id="overview-details" class="overview-columns" hidden>
+    <div class="overview-column">
+      <section class="card overview-section" aria-labelledby="overview-live-title">
+        <div class="overview-heading"><h3 id="overview-live-title">Live playback</h3><a class="link" href="#live">Manage live playback <span aria-hidden="true">→</span></a></div>
+        <div class="flow-row"><div><h4>Silo → Plex</h4><p id="overview-outbound-result" class="muted">Loading playback results…</p><a id="overview-outbound-link" class="link" href="#activity" hidden>View playback result</a><p class="muted small">Watched-history export is controlled in the Silo profile’s Watch Provider settings.</p></div><span id="live-mode" class="badge">Loading</span></div>
+        <div class="flow-row"><div><h4>Plex → Silo</h4><p id="overview-inbound-result" class="muted">Loading webhook delivery status…</p><p class="muted small">Watched history and paused progress import use the Silo profile’s Watch Provider settings.</p><p id="overview-delivery" class="muted small"></p><a id="overview-inbound-link" class="link" href="#live/inbound">Webhook and playback result</a></div><span id="overview-inbound-mode" class="badge">Loading</span></div>
+      </section>
+      <section class="card overview-section" aria-labelledby="overview-profiles-title">
+        <div class="overview-heading"><div><h3 id="overview-profiles-title">Profile mappings</h3><p id="mapping-count" class="muted" role="status"></p></div><a class="link" href="#mappings">Manage mappings <span aria-hidden="true">→</span></a></div>
+        <ul id="overview-profiles" class="overview-list"></ul>
+      </section>
+    </div>
+    <div class="overview-column">
+      <section id="overview-attention" class="card overview-section" aria-labelledby="attention-title" hidden>
+        <div class="overview-heading"><h3 id="attention-title">Needs attention</h3><div class="actions"><button id="clear-attention" class="btn btn-ghost" type="button" hidden>Clear</button><a class="link" href="#activity">View activity <span aria-hidden="true">→</span></a></div>
+        <ul id="overview-issues" class="overview-list"></ul>
+      </section>
+      <section class="card overview-section" aria-labelledby="overview-connections-title">
+        <div class="overview-heading"><h3 id="overview-connections-title">Connections</h3><a class="link" href="#connection">Manage connections <span aria-hidden="true">→</span></a></div>
+        <div class="connection-row"><img class="brand-mark" src="{{.PlexLogo}}" alt=""><div><h4 id="overview-server">Plex server</h4><p id="connection-state" class="muted" aria-live="polite"></p><p id="overview-connection-check" class="muted small"></p></div><span id="connection-badge" class="badge dot"></span></div>
+        <div class="connection-row"><div><h4>Silo API</h4><p id="overview-silo" class="muted" aria-live="polite"></p></div></div>
+      </section>
+    </div>
+  </div>
+</section>
+<section id="panel-live" class="stack page-panel" hidden>
+  <header class="panel-intro"><h2>Live playback</h2><p class="muted">Send playback events between Silo and Plex as they happen. Watched history and paused progress are handled separately by Silo’s Watch Provider.</p></header>
+  <section id="live-outbound" class="card stack" aria-labelledby="outbound-title">
+    <div class="overview-heading"><div><h2 id="outbound-title">Silo → Plex</h2><p class="muted">Send live playback progress and completed plays from mapped Silo profiles. Watched-history export is configured in each Silo profile’s Watch Provider settings.</p></div><span id="outbound-mode" class="badge"></span></div>
+    <div class="setting"><label for="export-enabled" class="title">Send Silo playback to Plex</label><label class="control switch"><input id="export-enabled" type="checkbox" role="switch" disabled><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="setting"><label for="dry-run" class="title">Preview Silo → Plex live updates</label><span id="dry-run-description" class="desc">Check media matches without writing playback changes to Plex. Previewed events are not replayed.</span><label class="control switch"><input id="dry-run" aria-describedby="dry-run-description" type="checkbox" role="switch" disabled><span class="track"></span><span class="thumb"></span></label></div>
+    <details class="advanced-setting"><summary>Matching options</summary>
+      <div class="setting"><label for="first-plex-match" class="title">Choose the first exact Plex match</label><span id="first-plex-match-description" class="desc">When several library items share the same external ID, use the lowest Plex item ID. Otherwise, Plex Watch Sync skips the ambiguous match.</span><label class="control switch"><input id="first-plex-match" aria-describedby="first-plex-match-description" type="checkbox" role="switch" disabled><span class="track"></span><span class="thumb"></span></label></div>
+    </details>
+    <div class="save-bar"><span id="live-dirty" class="state" role="status"></span><button id="discard-options" class="btn btn-ghost" type="button" disabled>Discard changes</button><button id="save-options" class="btn btn-primary" type="button" disabled>Save settings</button></div><p id="status" class="message" role="status"></p>
+    <div class="result-box stack"><h3>Check outgoing playback</h3><p id="live-status" class="muted">Loading live activity…</p><p id="last-write" class="muted"></p><p id="last-live-error" class="muted"></p><div class="actions"><a class="link" href="#activity?direction=Silo+%E2%86%92+Plex">View outgoing activity</a><a class="link" href="#mappings">Review profiles</a></div></div>
+  </section>
+  <section id="panel-inbound" class="card stack" aria-labelledby="inbound-title">
+    <div class="overview-heading"><div><h2 id="inbound-title">Plex → Silo</h2><p class="muted">Send live playback progress and completed plays from mapped Plex accounts. Watched history and paused progress are controlled by each Silo profile’s Watch Provider settings.</p></div><span id="inbound-mode" class="badge">Loading</span></div>
+    <div class="setting"><label for="inbound-enabled" class="title">Receive Plex playback in Silo</label><span id="inbound-enabled-description" class="desc">Requires a verified server connection, at least one Plex → Silo profile mapping, Silo API access and a webhook URL registered in Plex.</span><label class="control switch"><input id="inbound-enabled" aria-describedby="inbound-enabled-description" type="checkbox" role="switch" disabled><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="save-bar"><span id="inbound-dirty" class="state" role="status"></span><button id="inbound-discard-options" class="btn btn-ghost" type="button" disabled>Discard changes</button><button id="inbound-save-options" class="btn btn-primary" type="button" disabled>Save settings</button></div>
+    <p id="inbound-status" class="message" role="status"></p>
+    <div class="result-box stack">
+      <h3>Plex webhook</h3><p class="muted">Create one URL for this server, then add it in Plex Web → Settings → Webhooks. It receives live playback for mapped accounts.</p>
+      <div class="actions"><button id="inbound-generate" class="btn btn-secondary" type="button" disabled>Create webhook URL</button><button id="check-webhooks" class="btn btn-secondary" type="button" disabled>Check webhook in Plex</button></div>
+      <div id="inbound-address" class="stack" hidden><div class="field"><label for="inbound-url">Webhook URL</label><input id="inbound-url" class="input mono" type="password" readonly></div><div class="actions"><button id="inbound-copy" class="btn btn-secondary" type="button">Copy URL</button><button id="inbound-show" class="btn btn-ghost" type="button" aria-pressed="false">Show URL</button><button id="inbound-rotate" class="btn btn-destructive" type="button">Replace webhook URL</button></div></div>
+      <p id="webhook-status" class="message" role="status"></p>
+
+    </div>
+    <div class="result-box stack"><h3>Check incoming playback</h3><p class="muted">Play and stop a mapped item in Plex, then refresh. A webhook can arrive even if Plex Watch Sync skips the playback update.</p><p id="inbound-result" role="status">Loading webhook delivery status…</p><p id="inbound-refresh-status" class="message" role="status"></p><div class="actions"><button id="refresh-inbound" class="btn btn-secondary" type="button">Refresh playback result</button><a class="link" href="#activity?direction=Plex+%E2%86%92+Silo">View incoming activity</a><a class="link" href="#mappings">Review profiles</a></div></div>
+    <div id="inbound-revocations" class="result-box stack" hidden><h3>Silo keys awaiting revocation</h3><p id="inbound-revocation-status" role="status"></p><button id="retry-revocations" class="btn btn-secondary" type="button">Retry key revocation</button><p id="revocation-result" class="message" role="status"></p></div>
+  </section>
+</section>
+<section id="panel-activity" class="stack page-panel" hidden><header class="panel-intro"><h2>Activity</h2><p class="muted">Inspect the latest 100 playback and import results. Refreshes automatically while visible.</p></header><div class="settings"><div><label for="activity-search">Search media or profiles</label><input id="activity-search" type="search"></div><div><label for="activity-direction">Direction</label><select id="activity-direction"><option value="">Both directions</option><option>Plex → Silo</option><option>Silo → Plex</option><option>Silo ↔ Plex</option></select></div><div><label for="activity-type">Activity type</label><select id="activity-type"><option value="">All types</option><option>Resume position</option><option>Completed play</option><option>History import</option><option>History catch-up</option><option>Plex reconcile</option><option>Plex import</option><option>History preview</option><option>Live sync</option><option>Plex webhook</option><option>Resume conflict</option><option>Resume correction</option></select></div><div><label for="activity-result">Result</label><select id="activity-result"><option value="">All results</option><option>Confirmed</option><option>Received</option><option>Completed</option><option>Recorded</option><option>Accepted by Plex</option><option>Accepted by Silo</option><option>Conflict</option><option>Preview</option><option>Skipped</option><option>Failed</option><option>Needs verification</option></select></div><button id="refresh-activity" class="btn btn-secondary" type="button">Refresh activity</button><button id="export-activity" class="btn btn-secondary" type="button">Export activity for support</button><button id="export-plugin-logs" class="btn btn-secondary" type="button">Export plugin logs</button><button id="clear-activity" class="btn btn-destructive" type="button">Clear activity</button></div><p id="activity-status" class="notice" role="status" aria-live="polite"></p><div class="row activity-filter-status"><span id="activity-context" class="badge" hidden></span><p id="activity-count" class="muted small" role="status"></p><button id="clear-activity-filters" class="btn btn-ghost" type="button" hidden>Clear filters</button></div><div id="activity-list"></div><button id="more-activity" class="btn btn-secondary" type="button" hidden>Show more activity</button></section>
+<section id="panel-mappings" class="stack page-panel" hidden>
+<header class="panel-intro"><h2>Profile mappings</h2>
+<p class="muted">Choose which Plex account each Silo profile syncs with, and in which direction. The server owner authorizes the connection; each mapping selects its own Plex account.</p></header><p id="silo-key-status" class="muted" role="status" aria-live="polite">Checking plugin configuration…</p><p id="mapping-help" class="muted" role="status" aria-live="polite"></p>
+<div class="actions"><button id="refresh-incoming-directory" class="btn btn-secondary" type="button">Refresh lists</button><button id="inbound-add" class="btn btn-secondary" type="button" disabled>Add profile mapping</button></div>
+<div class="field"><label for="incoming-search">Search profile mappings</label><input id="incoming-search" class="input" type="search"></div>
+<div id="inbound-mappings" class="stack"></div><p id="incoming-empty" class="empty">Add a profile mapping to choose which Plex account syncs with each Silo profile.</p>
+<div class="save-bar"><span id="incoming-dirty" class="state" role="status"></span><button id="inbound-discard" class="btn btn-ghost" type="button" disabled>Discard</button><button id="inbound-save" class="btn btn-primary" type="button" disabled>Save mappings</button></div><p id="incoming-status" class="message" role="status"></p></section>
+<section id="panel-connection" class="stack page-panel" hidden><header class="panel-intro"><h2>Connections</h2><p class="muted">Connect the Plex server owner account and verify the server and Silo API before configuring profile mappings.</p></header><div class="plex-connect"><div class="plex-card"><div class="plex-brand"><img class="plex-mark" src="{{.PlexLogo}}" alt=""><div><strong>Plex server owner account</strong><span>Authorizes Plex Watch Sync to reach your server. Profile mappings choose which Plex accounts receive playback.</span></div></div><ol class="auth-steps"><li id="step-authorize" class="step active">1 · Authorize account</li><li id="step-server" class="step">2 · Select server</li><li id="step-ready" class="step">3 · Test connection</li></ol><p class="muted">You’ll approve access on Plex in a new tab. Your Plex token stays on the server and is never shown here.</p><button id="connect-plex" class="btn btn-primary" type="button">Connect Plex</button><a id="open-plex" target="_blank" rel="noopener noreferrer" hidden>Open Plex</a><button id="cancel-plex" class="btn btn-secondary" type="button" hidden>Cancel</button></div><div class="plex-card"><div class="plex-brand"><div><strong id="plex-server-label">Selected Plex server</strong><span id="plex-server-description">The server that receives mapped playback updates</span></div></div><div id="server-picker" hidden><label for="plex-server">Available Plex servers</label><select id="plex-server"><option value="">Choose a server</option></select><button id="select-server" class="btn btn-primary" type="button">Connect this server</button></div><button id="change-server" class="btn btn-secondary" type="button" hidden>Change server</button><button id="test-connection" class="btn btn-secondary" type="button" hidden>Test connection</button><button id="disconnect-plex" class="btn btn-destructive" type="button" hidden>Disconnect Plex</button><p id="connection-status" class="message" role="status" aria-live="polite">Not connected. Start by authorizing your Plex account.</p></div></div><article class="card stack"><h2 id="silo-access-title">Silo API access</h2><p id="connection-silo-status" role="status">Checking Silo API configuration…</p><p class="muted">Set the Silo API address and administrator key in plugin Configuration. Silo stores the key encrypted. Plex Watch Sync uses it to load profiles and enable incoming playback.</p><div class="actions"><a class="btn btn-secondary" href="/admin/plugins/community.silo-plex-watch-sync">Open plugin configuration</a><button id="verify-silo" class="btn btn-secondary" type="button">Verify Silo access</button></div></article></section>
+<dialog id="action-dialog" class="card" aria-labelledby="action-dialog-title">
+  <form method="dialog" class="stack">
+    <h2 id="action-dialog-title"></h2><p id="action-dialog-description" class="muted"></p>
+    <div class="actions"><button class="btn btn-secondary" value="cancel" autofocus>Cancel</button><button id="action-dialog-confirm" class="btn" value="confirm"></button></div>
+  </form>
+</dialog>
+</main></div><script>
+{{.AdminScript}}
+</script></body></html>
