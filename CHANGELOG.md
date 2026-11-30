@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc8] - 2026-11-30
+
+### Changed
+
+- Missing Plex watched dates are now resolved from item metadata after the
+  Plex history lookup, before falling back to the import time. Metadata
+  lookups are bounded to 200 items per snapshot and run four at a time.
+
 ## [0.1.0-rc7] - 2026-11-30
 
 ### Fixed
@@ -104,6 +112,7 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc8]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc8
 [0.1.0-rc7]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc7
 [0.1.0-rc6]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc6
 [0.1.0-rc5]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc5

@@ -381,6 +381,53 @@ func TestWatchedSnapshotUsesHistoryTimestamps(t *testing.T) {
 	}
 }
 
+func TestWatchedSnapshotUsesItemMetadataTimestamp(t *testing.T) {
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/status/sessions/history/all":
+			body := `{"MediaContainer":{"offset":0,"totalSize":0,"Metadata":[]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		case "/library/metadata/10":
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"10","type":"movie","title":"Heat","viewCount":1,"lastViewedAt":300,"guid":"imdb://tt0113277","Guid":[{"id":"imdb://tt0113277"}]}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		default:
+			return nil, io.ErrUnexpectedEOF
+		}
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	s.now = func() time.Time { return time.Unix(1000, 0) }
+	library := []plexItem{{RatingKey: "10", Type: "movie", Title: "Heat", ViewCount: 1, GUID: "imdb://tt0113277"}}
+	states, warnings, _ := s.watchedSnapshot(context.Background(), plexAccount{machineID: "machine", url: "https://plex.test", pmsToken: "token"}, library)
+	if len(warnings) != 0 || len(states) != 1 || states[0].GetWatched().GetLastWatchedAt().AsTime().Unix() != 300 {
+		t.Fatalf("metadata timestamp states=%+v warnings=%v", states, warnings)
+	}
+}
+
+func TestWatchedSnapshotFallsBackWhenMetadataHasNoTimestamp(t *testing.T) {
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/status/sessions/history/all":
+			body := `{"MediaContainer":{"offset":0,"totalSize":0,"Metadata":[]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		case "/library/metadata/10":
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"10","type":"movie","title":"Heat","viewCount":1,"guid":"imdb://tt0113277","Guid":[{"id":"imdb://tt0113277"}]}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		default:
+			return nil, io.ErrUnexpectedEOF
+		}
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	s.now = func() time.Time { return time.Unix(1000, 0) }
+	library := []plexItem{{RatingKey: "10", Type: "movie", Title: "Heat", ViewCount: 1, GUID: "imdb://tt0113277"}}
+	states, warnings, _ := s.watchedSnapshot(context.Background(), plexAccount{machineID: "machine", url: "https://plex.test", pmsToken: "token"}, library)
+	if len(states) != 1 || states[0].GetWatched().GetLastWatchedAt().AsTime().Unix() != 1000 {
+		t.Fatalf("fallback timestamp states=%+v", states)
+	}
+	if !strings.Contains(strings.Join(warnings, " "), "after Plex history and metadata") {
+		t.Fatalf("warnings = %v, want the final fallback warning", warnings)
+	}
+}
+
 func TestWatchSyncRemoteStateProgress(t *testing.T) {
 	items, warnings, cursor := progressRemoteStates(plexAccount{machineID: "machine"}, []plexItem{
 		{RatingKey: "ok", Type: "movie", Title: "Heat", ViewOffset: 500, Duration: 1000, LastViewedAt: 123, GUID: "imdb://tt0113277"},

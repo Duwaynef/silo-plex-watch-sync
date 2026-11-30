@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -882,31 +883,98 @@ func watchedSnapshotRemoteStatesAt(target plexAccount, library []plexItem, histo
 
 func (s *Server) watchedSnapshot(ctx context.Context, target plexAccount, library []plexItem) ([]*pluginv1.WatchSyncRemoteState, []string, int64) {
 	now := s.now().Unix()
-	needsHistory := false
+	timestamps := make(map[string]int64)
+	candidates := make(map[string]bool)
 	for _, item := range library {
 		if item.ViewCount > 0 && (item.Type == "movie" || item.Type == "episode") && (item.LastViewedAt <= 0 || !validPlexTimestamp(item.LastViewedAt)) {
-			needsHistory = true
-			break
+			if item.RatingKey != "" {
+				candidates[item.RatingKey] = true
+			}
 		}
 	}
-	history := make(map[string]int64)
-	if needsHistory {
+	var warnings []string
+	if len(candidates) > 0 {
 		if rows, err := s.readPlexHistoryDelta(ctx, target); err != nil {
 			s.logger.WarnContext(ctx, "Plex watched timestamps could not be read from history", "component", "watch_sync_import", "operation", "watched_snapshot", "plex_account_id", target.plexAccountID, "error", safeDiagnosticCause(err.Error()))
 		} else {
 			for _, row := range rows {
-				if row.ViewedAt > history[row.RatingKey] {
-					history[row.RatingKey] = row.ViewedAt
+				if candidates[row.RatingKey] && validPlexTimestamp(row.ViewedAt) && row.ViewedAt > timestamps[row.RatingKey] {
+					timestamps[row.RatingKey] = row.ViewedAt
 				}
 			}
 		}
+		missing := make([]string, 0, len(candidates))
+		for ratingKey := range candidates {
+			if timestamps[ratingKey] <= 0 {
+				missing = append(missing, ratingKey)
+			}
+		}
+		sort.Strings(missing)
+		if len(missing) > maxWatchedTimestampLookups {
+			warnings = append(warnings, fmt.Sprintf("Only %d of %d Plex watched items could be checked for a metadata timestamp.", maxWatchedTimestampLookups, len(missing)))
+			missing = missing[:maxWatchedTimestampLookups]
+		}
+		for ratingKey, viewedAt := range s.readPlexWatchedTimestamps(ctx, target, missing) {
+			timestamps[ratingKey] = viewedAt
+		}
 	}
-	items, warnings, watermark, missing := watchedSnapshotRemoteStatesAt(target, library, history, now, now)
+	items, stateWarnings, watermark, missing := watchedSnapshotRemoteStatesAt(target, library, timestamps, now, now)
+	warnings = append(warnings, stateWarnings...)
 	if missing > 0 {
-		warnings = append(warnings, fmt.Sprintf("Imported %d Plex watched item(s) without a Plex timestamp using the import time.", missing))
+		warnings = append(warnings, fmt.Sprintf("Imported %d Plex watched item(s) without a timestamp after Plex history and metadata; using the import time.", missing))
 		s.logger.WarnContext(ctx, "Plex watched state imported without timestamps", "component", "watch_sync_import", "operation", "watched_snapshot", "plex_account_id", target.plexAccountID, "missing_timestamps", missing)
 	}
+	s.logger.DebugContext(ctx, "Plex watched timestamp resolution completed", "component", "watch_sync_import", "operation", "watched_snapshot", "plex_account_id", target.plexAccountID, "candidates", len(candidates), "history_or_metadata", len(timestamps), "fallback", missing)
 	return items, warnings, watermark
+}
+
+const (
+	maxWatchedTimestampLookups   = 200
+	watchedTimestampLookupWorker = 4
+)
+
+// readPlexWatchedTimestamps hydrates missing lastViewedAt values from the
+// item metadata endpoint. The section listing can omit the per-user date for
+// Home tokens while the metadata response still has it.
+func (s *Server) readPlexWatchedTimestamps(ctx context.Context, target plexAccount, ratingKeys []string) map[string]int64 {
+	if len(ratingKeys) == 0 {
+		return nil
+	}
+	result := make(map[string]int64)
+	var mu sync.Mutex
+	jobs := make(chan string)
+	var workers sync.WaitGroup
+	workerCount := min(watchedTimestampLookupWorker, len(ratingKeys))
+	for worker := 0; worker < workerCount; worker++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ratingKey := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				item, err := s.readPlexMetadataItemForAccount(ctx, target, ratingKey)
+				if err != nil || item.LastViewedAt <= 0 || !validPlexTimestamp(item.LastViewedAt) {
+					continue
+				}
+				mu.Lock()
+				result[ratingKey] = item.LastViewedAt
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, ratingKey := range ratingKeys {
+		select {
+		case jobs <- ratingKey:
+		case <-ctx.Done():
+			close(jobs)
+			workers.Wait()
+			return result
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	return result
 }
 
 func progressRemoteStates(target plexAccount, library []plexItem, observedAt time.Time) ([]*pluginv1.WatchSyncRemoteState, []string, string) {

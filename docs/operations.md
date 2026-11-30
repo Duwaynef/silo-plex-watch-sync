@@ -21,9 +21,10 @@ Plex does not send a webhook for a manual **Mark as watched** library action. It
 When a watched import delivers items, **Activity** shows a **Plex import** row with the number of items delivered. The row records what the plugin served to Silo's Watch Provider import; Silo decides whether each item changes local state.
 
 Some Plex Home tokens report a watched item without `lastViewedAt`. Silo
-ignores a watched row with no date, so the plugin fills it from Plex history
-when that history has a play, and otherwise uses the import time. The import
-warning reports how many items needed that fallback.
+ignores a watched row with no date, so the plugin fills it from Plex history,
+then from the item metadata endpoint (bounded to 200 items per snapshot), and
+otherwise uses the import time. The import warning reports how many items
+needed the final fallback.
 
 ## Matching
 
