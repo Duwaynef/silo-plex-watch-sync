@@ -531,7 +531,16 @@ func (s *Server) readPlexHistoryDelta(ctx context.Context, target plexAccount) (
 	for _, accountID := range accountIDs {
 		rows, err := s.readPlexHistoryDeltaForAccount(ctx, target, accountID, accountIDs)
 		if err != nil {
-			return nil, err
+			// A profile can expose several server-side IDs, and Plex rejects
+			// some of them for history on certain versions. Treat an HTTP
+			// rejection as a failed probe and try the next ID; a transport
+			// failure still aborts the read.
+			var status *statusError
+			if !errors.As(err, &status) {
+				return nil, err
+			}
+			s.logger.WarnContext(ctx, "Plex history rejected an account ID", "component", "watch_sync_import", "operation", "read_history", "plex_account_id", target.plexAccountID, "history_account_id", accountID, "status", status.status)
+			continue
 		}
 		if len(rows) == 0 {
 			continue

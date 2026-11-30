@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc3] - 2026-11-30
+
+### Fixed
+
+- Plex Home credential checks no longer perform an extra `/accounts` lookup.
+  Watched history still probes the profile's server-side IDs, but an HTTP
+  rejection for one probe no longer fails the whole import.
+
 ## [0.1.0-rc2] - 2026-11-30
 
 ### Fixed
@@ -44,5 +52,6 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc3]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc3
 [0.1.0-rc2]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc2
 [0.1.0-rc1]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc1

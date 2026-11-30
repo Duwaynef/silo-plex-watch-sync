@@ -44,6 +44,37 @@ func TestHistoryDeltaProbesAlternateAccountID(t *testing.T) {
 	}
 }
 
+// TestHistoryDeltaSkipsRejectedAccountProbe keeps a Plex HTTP rejection for
+// one of a profile's IDs from failing the whole watched import; the library
+// delta can still deliver watched state.
+func TestHistoryDeltaSkipsRejectedAccountProbe(t *testing.T) {
+	queries := []string{}
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/status/sessions/history/all" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		accountID := req.URL.Query().Get("accountID")
+		queries = append(queries, accountID)
+		if accountID == "888" {
+			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+		}
+		body := `{"MediaContainer":{"offset":0,"totalSize":0,"Metadata":[]}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	target := plexAccount{url: "https://plex.test", pmsToken: "token", plexAccountID: 777, homeUserID: 888}
+	rows, err := s.readPlexHistoryDelta(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("history rows = %+v, want none", rows)
+	}
+	if len(queries) != 2 || queries[0] != "777" || queries[1] != "888" {
+		t.Fatalf("history account queries = %v", queries)
+	}
+}
+
 // TestLegacyWatchedCursorTriggersFullSnapshot makes an installed plugin
 // re-read Plex state once after an import fix, instead of resuming a cursor
 // that already skipped the affected episodes.
