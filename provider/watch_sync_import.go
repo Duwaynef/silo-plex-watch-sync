@@ -444,7 +444,7 @@ func (s *Server) buildWatchSyncRemoteStateForced(ctx context.Context, target ple
 		items, warnings, nextCursor := progressRemoteStates(target, library, s.now())
 		return items, nextCursor, true, warnings, nil
 	}
-	items, warnings, watermark := watchedSnapshotRemoteStates(target, library, s.now().Unix())
+	items, warnings, watermark := s.watchedSnapshot(ctx, target, library)
 	return items, encodeRemoteStateCursorFor(watermark, forceNonce), true, warnings, nil
 }
 
@@ -623,7 +623,7 @@ func combinedWatchSyncRemoteStateForced(ctx context.Context, s *Server, target p
 	}
 	if complete {
 		var watermark int64
-		watched, watchedWarnings, watermark = watchedSnapshotRemoteStates(target, library, s.now().Unix())
+		watched, watchedWarnings, watermark = s.watchedSnapshot(ctx, target, library)
 		nextWatched = encodeRemoteStateCursorFor(watermark, forceNonce)
 	} else {
 		watermark, err := decodeRemoteStateCursor(watchedCursor)
@@ -832,9 +832,19 @@ func (s *Server) readPlexHistoryDeltaForAccount(ctx context.Context, target plex
 }
 
 func watchedSnapshotRemoteStates(target plexAccount, library []plexItem, fallbackWatermark int64) ([]*pluginv1.WatchSyncRemoteState, []string, int64) {
+	items, warnings, watermark, _ := watchedSnapshotRemoteStatesAt(target, library, nil, fallbackWatermark, 0)
+	return items, warnings, watermark
+}
+
+// watchedSnapshotRemoteStatesAt resolves watched timestamps. Silo skips a
+// watched row that has no last-watched time, and some Plex Home tokens return
+// view counts without lastViewedAt. History supplies the real dates when it
+// has them; fallbackWatchedAt is the last resort so the watch still imports.
+func watchedSnapshotRemoteStatesAt(target plexAccount, library []plexItem, history map[string]int64, fallbackWatermark, fallbackWatchedAt int64) ([]*pluginv1.WatchSyncRemoteState, []string, int64, int) {
 	var result []*pluginv1.WatchSyncRemoteState
 	warnings := []string{}
 	var watermark int64
+	missingTimestamps := 0
 	for _, item := range library {
 		if item.ViewCount <= 0 || item.Type != "movie" && item.Type != "episode" {
 			continue
@@ -843,6 +853,15 @@ func watchedSnapshotRemoteStates(target plexAccount, library []plexItem, fallbac
 		if lastViewedAt > 0 && !validPlexTimestamp(lastViewedAt) {
 			warnings = append(warnings, "Imported Plex watched state without its invalid last-viewed timestamp.")
 			lastViewedAt = 0
+		}
+		if lastViewedAt <= 0 {
+			lastViewedAt = history[item.RatingKey]
+		}
+		if lastViewedAt <= 0 || !validPlexTimestamp(lastViewedAt) {
+			if fallbackWatchedAt > 0 {
+				lastViewedAt = fallbackWatchedAt
+				missingTimestamps++
+			}
 		}
 		if lastViewedAt > watermark {
 			watermark = lastViewedAt
@@ -858,7 +877,36 @@ func watchedSnapshotRemoteStates(target plexAccount, library []plexItem, fallbac
 	if watermark <= 0 {
 		watermark = fallbackWatermark
 	}
-	return result, warnings, watermark
+	return result, warnings, watermark, missingTimestamps
+}
+
+func (s *Server) watchedSnapshot(ctx context.Context, target plexAccount, library []plexItem) ([]*pluginv1.WatchSyncRemoteState, []string, int64) {
+	now := s.now().Unix()
+	needsHistory := false
+	for _, item := range library {
+		if item.ViewCount > 0 && (item.Type == "movie" || item.Type == "episode") && (item.LastViewedAt <= 0 || !validPlexTimestamp(item.LastViewedAt)) {
+			needsHistory = true
+			break
+		}
+	}
+	history := make(map[string]int64)
+	if needsHistory {
+		if rows, err := s.readPlexHistoryDelta(ctx, target); err != nil {
+			s.logger.WarnContext(ctx, "Plex watched timestamps could not be read from history", "component", "watch_sync_import", "operation", "watched_snapshot", "plex_account_id", target.plexAccountID, "error", safeDiagnosticCause(err.Error()))
+		} else {
+			for _, row := range rows {
+				if row.ViewedAt > history[row.RatingKey] {
+					history[row.RatingKey] = row.ViewedAt
+				}
+			}
+		}
+	}
+	items, warnings, watermark, missing := watchedSnapshotRemoteStatesAt(target, library, history, now, now)
+	if missing > 0 {
+		warnings = append(warnings, fmt.Sprintf("Imported %d Plex watched item(s) without a Plex timestamp using the import time.", missing))
+		s.logger.WarnContext(ctx, "Plex watched state imported without timestamps", "component", "watch_sync_import", "operation", "watched_snapshot", "plex_account_id", target.plexAccountID, "missing_timestamps", missing)
+	}
+	return items, warnings, watermark
 }
 
 func progressRemoteStates(target plexAccount, library []plexItem, observedAt time.Time) ([]*pluginv1.WatchSyncRemoteState, []string, string) {

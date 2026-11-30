@@ -352,6 +352,35 @@ func TestWatchSyncWatchedSnapshotKeepsStateWithoutTimestamp(t *testing.T) {
 	}
 }
 
+func TestWatchedSnapshotResolvesMissingTimestamps(t *testing.T) {
+	library := []plexItem{{RatingKey: "10", Type: "movie", Title: "Heat", ViewCount: 1, GUID: "imdb://tt0113277"}}
+	states, _, _, missing := watchedSnapshotRemoteStatesAt(plexAccount{machineID: "machine"}, library, map[string]int64{"10": 200}, 100, 500)
+	if missing != 0 || len(states) != 1 || states[0].GetWatched().GetLastWatchedAt().AsTime().Unix() != 200 {
+		t.Fatalf("history timestamp states=%+v missing=%d", states, missing)
+	}
+	states, _, _, missing = watchedSnapshotRemoteStatesAt(plexAccount{machineID: "machine"}, library, nil, 100, 500)
+	if missing != 1 || len(states) != 1 || states[0].GetWatched().GetLastWatchedAt().AsTime().Unix() != 500 {
+		t.Fatalf("fallback timestamp states=%+v missing=%d", states, missing)
+	}
+}
+
+func TestWatchedSnapshotUsesHistoryTimestamps(t *testing.T) {
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/status/sessions/history/all" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		body := `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"10","viewedAt":200}]}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	s.now = func() time.Time { return time.Unix(1000, 0) }
+	library := []plexItem{{RatingKey: "10", Type: "movie", Title: "Heat", ViewCount: 1, GUID: "imdb://tt0113277"}}
+	states, warnings, _ := s.watchedSnapshot(context.Background(), plexAccount{machineID: "machine", url: "https://plex.test", pmsToken: "token"}, library)
+	if len(warnings) != 0 || len(states) != 1 || states[0].GetWatched().GetLastWatchedAt().AsTime().Unix() != 200 {
+		t.Fatalf("history timestamp states=%+v warnings=%v", states, warnings)
+	}
+}
+
 func TestWatchSyncRemoteStateProgress(t *testing.T) {
 	items, warnings, cursor := progressRemoteStates(plexAccount{machineID: "machine"}, []plexItem{
 		{RatingKey: "ok", Type: "movie", Title: "Heat", ViewOffset: 500, Duration: 1000, LastViewedAt: 123, GUID: "imdb://tt0113277"},

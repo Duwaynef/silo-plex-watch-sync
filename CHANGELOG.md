@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc7] - 2026-11-30
+
+### Fixed
+
+- Plex Home watch states that arrive without `lastViewedAt` are no longer
+  silently ignored by Silo. The plugin fills the date from Plex history, or
+  uses the import time when history has no play for the item, and reports the
+  count in the import warning.
+
 ## [0.1.0-rc6] - 2026-11-30
 
 ### Added
@@ -95,6 +104,7 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc7]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc7
 [0.1.0-rc6]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc6
 [0.1.0-rc5]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc5
 [0.1.0-rc4]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc4
