@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc5] - 2026-11-30
+
+### Changed
+
+- Remote-state diagnostics list every series on a page, ordered by episode
+  count, so a season spread across a page is always visible in the log.
+
 ## [0.1.0-rc4] - 2026-11-30
 
 ### Changed
@@ -74,6 +81,7 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc5]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc5
 [0.1.0-rc4]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc4
 [0.1.0-rc3]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc3
 [0.1.0-rc2]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc2

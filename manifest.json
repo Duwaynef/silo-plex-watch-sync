@@ -1,6 +1,6 @@
 {
   "plugin_id": "community.silo-plex-watch-sync",
-  "version": "0.1.0-rc4",
+  "version": "0.1.0-rc5",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "supported_platforms": [

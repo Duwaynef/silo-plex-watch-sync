@@ -164,7 +164,7 @@ func (s *Server) ListRemoteState(ctx context.Context, req *pluginv1.WatchSyncLis
 		"cursor_present", req.GetCursor() != "", "page", start/pageSize+1,
 		"items", end-start, "warnings", len(response.GetWarnings()),
 		"item_samples", watchSyncItemSamples(response.GetItems(), 3),
-		"series_samples", watchSyncSeriesSamples(response.GetItems(), 5),
+		"series_samples", watchSyncSeriesSamples(response.GetItems(), 20),
 		"warning_samples", stringSamples(response.GetWarnings(), 3),
 		"complete_snapshot", response.GetCompleteSnapshot())
 	return response, nil
@@ -222,7 +222,12 @@ func watchSyncSeriesSamples(items []*pluginv1.WatchSyncRemoteState, limit int) [
 	for title := range counts {
 		series = append(series, title)
 	}
-	sort.Strings(series)
+	sort.Slice(series, func(i, j int) bool {
+		if counts[series[i]] != counts[series[j]] {
+			return counts[series[i]] > counts[series[j]]
+		}
+		return series[i] < series[j]
+	})
 	if len(series) > limit {
 		series = series[:limit]
 	}
