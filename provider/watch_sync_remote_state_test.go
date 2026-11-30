@@ -2,14 +2,167 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 )
+
+// TestHistoryDeltaProbesAlternateAccountID covers Plex Home profiles whose
+// plex.tv ID returns no history while the server account row does. The
+// watched delta must probe the alternate ID instead of importing nothing.
+func TestHistoryDeltaProbesAlternateAccountID(t *testing.T) {
+	queries := []string{}
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/status/sessions/history/all" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		accountID := req.URL.Query().Get("accountID")
+		queries = append(queries, accountID)
+		body := `{"MediaContainer":{"offset":0,"totalSize":0,"Metadata":[]}}`
+		if accountID == "888" {
+			body = `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"10","viewedAt":1700000000,"accountID":888}]}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	target := plexAccount{url: "https://plex.test", pmsToken: "token", plexAccountID: 777, homeUserID: 888}
+	rows, err := s.readPlexHistoryDelta(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RatingKey != "10" {
+		t.Fatalf("history rows = %+v, want the Home account row", rows)
+	}
+	if len(queries) != 2 || queries[0] != "777" || queries[1] != "888" {
+		t.Fatalf("history account queries = %v, want plex.tv ID then Home ID", queries)
+	}
+}
+
+// TestLegacyWatchedCursorTriggersFullSnapshot makes an installed plugin
+// re-read Plex state once after an import fix, instead of resuming a cursor
+// that already skipped the affected episodes.
+func TestLegacyWatchedCursorTriggersFullSnapshot(t *testing.T) {
+	plex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections":
+			writeJSON(w, `{"MediaContainer":{"Directory":[{"key":"1","type":"movie"}]}}`)
+		case "/library/sections/1/all":
+			writeJSON(w, `{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"10","type":"movie","title":"Heat","viewCount":1,"lastViewedAt":1700000000,"guid":"imdb://tt0113277","Guid":[{"id":"imdb://tt0113277"}]}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer plex.Close()
+
+	s := NewServer(plex.Client())
+	target := plexAccount{machineID: "machine", url: plex.URL, pmsToken: "token"}
+	legacy := base64.RawURLEncoding.EncodeToString([]byte("v1:1600000000"))
+	items, next, complete, _, err := s.buildWatchSyncRemoteState(context.Background(), target, pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !complete || len(items) != 1 {
+		t.Fatalf("complete = %t, items = %+v; want a full snapshot", complete, items)
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(next)
+	if err != nil || !strings.HasPrefix(string(decoded), "v2:") {
+		t.Fatalf("next cursor = %q (%s), want a v2 cursor", next, decoded)
+	}
+	if value, err := decodeRemoteStateCursor(next); err != nil || value != 1700000000 {
+		t.Fatalf("decoded cursor = %d, %v", value, err)
+	}
+}
+
+// TestWatchedDeltaImportsHomeEpisode exercises the full path for a Plex Home
+// profile: history is probed under the profile's alternate server ID and the
+// watched episode gets its series identity from the show listing.
+func TestWatchedDeltaImportsHomeEpisode(t *testing.T) {
+	historyQueries := []string{}
+	plex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections":
+			writeJSON(w, `{"MediaContainer":{"Directory":[{"key":"1","type":"show"}]}}`)
+		case "/library/sections/1/all":
+			switch r.URL.Query().Get("type") {
+			case "4":
+				writeJSON(w, `{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"100","type":"episode","title":"Good News About Hell","grandparentRatingKey":"50","grandparentGuid":"plex://show/abc","grandparentTitle":"Severance","parentIndex":1,"index":1,"viewCount":1,"lastViewedAt":1700000000,"guid":"plex://episode/def","Guid":[{"id":"tvdb://9000001"}]}]}}`)
+			case "2":
+				writeJSON(w, `{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"50","type":"show","title":"Severance","guid":"plex://show/abc","Guid":[{"id":"imdb://tt11280740"},{"id":"tmdb://95396"},{"id":"tvdb://371980"}]}]}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		case "/status/sessions/history/all":
+			accountID := r.URL.Query().Get("accountID")
+			historyQueries = append(historyQueries, accountID)
+			body := `{"MediaContainer":{"offset":0,"totalSize":0,"Metadata":[]}}`
+			if accountID == "888" {
+				body = `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"100","viewedAt":1700000000,"accountID":888}]}}`
+			}
+			writeJSON(w, body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer plex.Close()
+
+	s := NewServer(plex.Client())
+	target := plexAccount{machineID: "machine", url: plex.URL, pmsToken: "token", plexAccountID: 777, homeUserID: 888}
+	items, _, complete, warnings, err := s.buildWatchSyncRemoteState(context.Background(), target, pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED, encodeRemoteStateCursor(1600000000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if complete {
+		t.Fatal("incremental import was reported as a complete snapshot")
+	}
+	if len(items) != 1 || items[0].GetWatched() == nil {
+		t.Fatalf("watched items = %+v, want the episode", items)
+	}
+	if items[0].GetMedia().GetSeriesExternalIds()["tvdb"] != "371980" || items[0].GetMedia().GetSeasonNumber() != 1 || items[0].GetMedia().GetEpisodeNumber() != 1 {
+		t.Fatalf("episode media = %+v", items[0].GetMedia())
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v", warnings)
+	}
+	if len(historyQueries) != 2 || historyQueries[0] != "777" || historyQueries[1] != "888" {
+		t.Fatalf("history queries = %v", historyQueries)
+	}
+}
+
+// TestCombinedIncrementalUsesStoredWatchedCursor covers older hosts that ask
+// for every state family at once. Their combined cursor wraps the watched
+// cursor and must be read, not shadowed, on the incremental path.
+func TestCombinedIncrementalUsesStoredWatchedCursor(t *testing.T) {
+	transport := historyFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/status/sessions/history/all" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		body := `{"MediaContainer":{"offset":0,"totalSize":1,"Metadata":[{"ratingKey":"10","viewedAt":1700000000}]}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	s := NewServer(&http.Client{Transport: transport})
+	library := []plexItem{{RatingKey: "10", Type: "movie", Title: "Heat", ViewCount: 1, LastViewedAt: 1700000000, GUID: "imdb://tt0113277"}}
+	cursor := encodeCombinedRemoteCursor(encodeRemoteStateCursor(1600000000))
+	items, next, complete, warnings, err := combinedWatchSyncRemoteState(context.Background(), s, plexAccount{machineID: "machine"}, library, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if complete || len(items) != 1 || len(warnings) != 0 {
+		t.Fatalf("complete = %t, items = %+v, warnings = %v", complete, items, warnings)
+	}
+	watchedCursor, err := decodeCombinedRemoteCursor(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := decodeRemoteStateCursor(watchedCursor); err != nil || value != 1700000000 {
+		t.Fatalf("watched cursor = %d, %v", value, err)
+	}
+}
 
 func TestWatchSyncTraversalScopeIncludesPlexAccountType(t *testing.T) {
 	base := watchSyncKey{UserID: "7", ProfileID: "p1", PlexAccountID: "42", ServerID: "server", PlexAccountType: "shared"}

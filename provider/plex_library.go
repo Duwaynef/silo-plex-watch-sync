@@ -68,70 +68,138 @@ func (s *Server) readPlexLibrary(ctx context.Context, a plexAccount) (items []pl
 		if sec.Key == "" || plexType == "" {
 			continue
 		}
-		offset := 0
-		seenPages := map[string]bool{}
-		seenRatingKeys := map[string]bool{}
-		var expectedTotal int
-		for page := 0; page < maxPages; page++ {
-			q := url.Values{"type": {plexType}, "includeGuids": {"1"}, "X-Plex-Container-Start": {strconv.Itoa(offset)}, "X-Plex-Container-Size": {strconv.Itoa(pageSize)}}
-			var pageData plexContainer
-			if e := s.request(ctx, http.MethodGet, a.url+"/library/sections/"+url.PathEscape(sec.Key)+"/all", a.pmsToken, q, nil, &pageData); e != nil {
-				return nil, e
+		sectionItems, e := s.readPlexSection(ctx, a, sec.Key, plexType, &pageCount)
+		if e != nil {
+			return nil, e
+		}
+		if plexType == "4" {
+			shows, showErr := s.readPlexSection(ctx, a, sec.Key, "2", &pageCount)
+			if showErr != nil {
+				return nil, showErr
 			}
-			pageCount++
-			rows := pageData.MediaContainer.Metadata
-			total := pageData.MediaContainer.TotalSize
-			if total < 0 {
-				return nil, errors.New("plex returned an invalid library total")
+			showsByRatingKey := make(map[string]plexItem, len(shows))
+			for _, show := range shows {
+				showsByRatingKey[show.RatingKey] = show
 			}
-			if total > 0 {
-				if expectedTotal > 0 && total != expectedTotal {
-					return nil, errors.New("plex library changed during pagination")
-				}
-				expectedTotal = total
+			for index := range sectionItems {
+				attachSeriesExternalIDs(&sectionItems[index], showsByRatingKey)
 			}
-			if len(rows) == 0 {
-				if total > 0 && offset < total {
-					return nil, errors.New("partial empty listing returned by Plex")
-				}
-				break
-			}
-			if len(rows) > pageSize {
-				return nil, errors.New("the Plex response exceeded the requested page size")
-			}
-			sig := strings.Join(ratingKeys(rows), ",")
-			if sig == "" || seenPages[sig] {
-				return nil, errors.New("repeated or empty listing page returned by Plex")
-			}
-			seenPages[sig] = true
-			for _, item := range rows {
-				if item.RatingKey == "" {
-					return nil, errors.New("missing stable key for a Plex item")
-				}
-				if seenRatingKeys[item.RatingKey] {
-					return nil, errors.New("plex returned a duplicate item across library pages")
-				}
-				seenRatingKeys[item.RatingKey] = true
-				items = append(items, item)
-				if len(items) > maxItems {
-					return nil, errors.New("the Plex state exceeds the host item limit")
-				}
-			}
-			offset += len(rows)
-			if total > 0 && offset >= total {
-				break
-			}
-			if total <= 0 && len(rows) < pageSize {
-				// Plex omitted totalSize. A short page is the end of the
-				// listing; stopping here would silently truncate the library.
-				break
-			}
-			if page == maxPages-1 {
-				return nil, errors.New("exceeded the Plex listing page limit")
+		}
+		for _, item := range sectionItems {
+			items = append(items, item)
+			if len(items) > maxItems {
+				return nil, errors.New("the Plex state exceeds the host item limit")
 			}
 		}
 	}
 	return items, nil
+}
+
+// readPlexSection lists every item of one Plex media type in a library
+// section. Show sections are read twice: once for episodes and once for the
+// shows themselves, whose GUID arrays episodes need for series identity.
+func (s *Server) readPlexSection(ctx context.Context, a plexAccount, sectionKey, plexType string, pageCount *int) ([]plexItem, error) {
+	offset := 0
+	seenPages := map[string]bool{}
+	seenRatingKeys := map[string]bool{}
+	var expectedTotal int
+	var items []plexItem
+	for page := 0; page < maxPages; page++ {
+		q := url.Values{"type": {plexType}, "includeGuids": {"1"}, "X-Plex-Container-Start": {strconv.Itoa(offset)}, "X-Plex-Container-Size": {strconv.Itoa(pageSize)}}
+		var pageData plexContainer
+		if e := s.request(ctx, http.MethodGet, a.url+"/library/sections/"+url.PathEscape(sectionKey)+"/all", a.pmsToken, q, nil, &pageData); e != nil {
+			return nil, e
+		}
+		(*pageCount)++
+		rows := pageData.MediaContainer.Metadata
+		total := pageData.MediaContainer.TotalSize
+		if total < 0 {
+			return nil, errors.New("plex returned an invalid library total")
+		}
+		if total > 0 {
+			if expectedTotal > 0 && total != expectedTotal {
+				return nil, errors.New("plex library changed during pagination")
+			}
+			expectedTotal = total
+		}
+		if len(rows) == 0 {
+			if total > 0 && offset < total {
+				return nil, errors.New("partial empty listing returned by Plex")
+			}
+			break
+		}
+		if len(rows) > pageSize {
+			return nil, errors.New("the Plex response exceeded the requested page size")
+		}
+		sig := strings.Join(ratingKeys(rows), ",")
+		if sig == "" || seenPages[sig] {
+			return nil, errors.New("repeated or empty listing page returned by Plex")
+		}
+		seenPages[sig] = true
+		for _, item := range rows {
+			if item.RatingKey == "" {
+				return nil, errors.New("missing stable key for a Plex item")
+			}
+			if seenRatingKeys[item.RatingKey] {
+				return nil, errors.New("plex returned a duplicate item across library pages")
+			}
+			seenRatingKeys[item.RatingKey] = true
+			items = append(items, item)
+			if len(items) > maxItems {
+				return nil, errors.New("the Plex state exceeds the host item limit")
+			}
+		}
+		offset += len(rows)
+		if total > 0 && offset >= total {
+			break
+		}
+		if total <= 0 && len(rows) < pageSize {
+			// Plex omitted totalSize. A short page is the end of the
+			// listing; stopping here would silently truncate the library.
+			break
+		}
+		if page == maxPages-1 {
+			return nil, errors.New("exceeded the Plex listing page limit")
+		}
+	}
+	return items, nil
+}
+
+// attachSeriesExternalIDs fills an episode's series GUIDs from its show.
+// Plex's library listing returns only the episode's own GUID array; the
+// grandparent GUID is a Plex agent URI such as "plex://show/..." that carries
+// no IMDb, TMDB or TVDB identifier. Without the show's GUIDs every episode is
+// skipped during import.
+func attachSeriesExternalIDs(episode *plexItem, shows map[string]plexItem) {
+	if episode.Type != "episode" || episode.GrandparentRatingKey == "" {
+		return
+	}
+	show, ok := shows[episode.GrandparentRatingKey]
+	if !ok {
+		return
+	}
+	if episode.GrandparentTitle == "" {
+		episode.GrandparentTitle = show.Title
+	}
+	ids, conflict := strictPlexExternalIDs(episode.GrandparentGUID, episode.GrandparentGUIDs)
+	if conflict || !ids.empty() {
+		return
+	}
+	if episode.GrandparentGUID == "" {
+		episode.GrandparentGUID = show.GUID
+	}
+	merged := make([]plexGUID, 0, len(episode.GrandparentGUIDs)+len(show.GUIDs)+1)
+	merged = append(merged, episode.GrandparentGUIDs...)
+	merged = append(merged, show.GUIDs...)
+	// A pre-2020 agent can expose the show's external ID only in its single
+	// guid attribute rather than a Guid array.
+	if show.GUID != "" && show.GUID != episode.GrandparentGUID {
+		merged = append(merged, plexGUID{ID: show.GUID})
+	}
+	if len(merged) == 0 {
+		return
+	}
+	episode.GrandparentGUIDs = merged
 }
 func ratingKeys(items []plexItem) []string {
 	out := make([]string, 0, len(items))

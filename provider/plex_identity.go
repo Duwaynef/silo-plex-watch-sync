@@ -71,6 +71,23 @@ func (a plexAccount) alternateHistoryAccountIDs() []int64 {
 	return ids
 }
 
+// historyAccountIDs lists the server account IDs a history query may use,
+// primary first. Plex has changed which of these ID spaces appears on
+// /status/sessions/history/all, so callers probe them in order.
+func (a plexAccount) historyAccountIDs() []int64 {
+	primary := a.serverAccountID()
+	ids := make([]int64, 0, 3)
+	if primary > 0 {
+		ids = append(ids, primary)
+	}
+	for _, candidate := range a.alternateHistoryAccountIDs() {
+		if candidate > 0 && !slices.Contains(ids, candidate) {
+			ids = append(ids, candidate)
+		}
+	}
+	return ids
+}
+
 var (
 	errSharedAccountUnavailable = errors.New("could not access the Plex shared account")
 	errSharedAccountAmbiguous   = errors.New("ambiguous Plex shared account")

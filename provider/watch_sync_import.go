@@ -349,7 +349,7 @@ func (s *Server) buildWatchSyncRemoteState(ctx context.Context, target plexAccou
 		items, warnings, nextCursor := progressRemoteStates(target, library, s.now())
 		return items, nextCursor, true, warnings, nil
 	}
-	if cursor == "" {
+	if remoteStateCursorNeedsSnapshot(cursor) {
 		items, warnings, watermark := watchedSnapshotRemoteStates(target, library, s.now().Unix())
 		return items, encodeRemoteStateCursor(watermark), true, warnings, nil
 	}
@@ -421,15 +421,22 @@ func combinedWatchSyncRemoteState(ctx context.Context, s *Server, target plexAcc
 	var watchedWarnings []string
 	var nextWatched string
 	complete := cursor == ""
+	var watchedCursor string
+	if !complete {
+		decodedCursor, err := decodeCombinedRemoteCursor(cursor)
+		if err != nil {
+			return nil, "", false, nil, err
+		}
+		watchedCursor = decodedCursor
+		if remoteStateCursorNeedsSnapshot(watchedCursor) {
+			complete = true
+		}
+	}
 	if complete {
 		var watermark int64
 		watched, watchedWarnings, watermark = watchedSnapshotRemoteStates(target, library, s.now().Unix())
 		nextWatched = encodeRemoteStateCursor(watermark)
 	} else {
-		watchedCursor, err := decodeCombinedRemoteCursor(cursor)
-		if err != nil {
-			return nil, "", false, nil, err
-		}
 		watermark, err := decodeRemoteStateCursor(watchedCursor)
 		if err != nil {
 			return nil, "", false, nil, errors.New("invalid WATCHED cursor")
@@ -467,20 +474,43 @@ func combinedWatchSyncRemoteState(ctx context.Context, s *Server, target plexAcc
 	return result, encodeCombinedRemoteCursor(nextWatched), complete, warnings, nil
 }
 
+// remoteStateCursorSchema is bumped when an installed plugin must re-read the
+// full Plex state instead of resuming an incremental cursor. A cursor is only
+// persisted by Silo after a successful import, so bumping it is crash-safe.
+const remoteStateCursorSchema = 2
+
+func encodeRemoteStateCursorVersion(version int, value int64) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("v%d:%d", version, value)))
+}
+
 func encodeRemoteStateCursor(value int64) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("v1:%d", value)))
+	return encodeRemoteStateCursorVersion(remoteStateCursorSchema, value)
+}
+
+func decodeRemoteStateCursorVersion(cursor string) (int64, int, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, 0, errors.New("invalid remote-state cursor")
+	}
+	var value int64
+	var version int
+	if _, err := fmt.Sscanf(string(decoded), "v%d:%d", &version, &value); err != nil || value <= 0 || version < 1 || version > remoteStateCursorSchema || encodeRemoteStateCursorVersion(version, value) != cursor {
+		return 0, 0, errors.New("invalid remote-state cursor")
+	}
+	return value, version, nil
 }
 
 func decodeRemoteStateCursor(cursor string) (int64, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return 0, errors.New("invalid remote-state cursor")
+	value, _, err := decodeRemoteStateCursorVersion(cursor)
+	return value, err
+}
+
+func remoteStateCursorNeedsSnapshot(cursor string) bool {
+	if cursor == "" {
+		return true
 	}
-	var value int64
-	if _, err := fmt.Sscanf(string(decoded), "v1:%d", &value); err != nil || value <= 0 || encodeRemoteStateCursor(value) != cursor {
-		return 0, errors.New("invalid remote-state cursor")
-	}
-	return value, nil
+	_, version, err := decodeRemoteStateCursorVersion(cursor)
+	return err == nil && version < remoteStateCursorSchema
 }
 
 type plexHistoryDeltaRow struct {
@@ -490,12 +520,37 @@ type plexHistoryDeltaRow struct {
 }
 
 func (s *Server) readPlexHistoryDelta(ctx context.Context, target plexAccount) ([]plexHistoryDeltaRow, error) {
+	// Plex filters history on the server account ID, which differs from the
+	// plex.tv and Plex Home IDs. Probe the profile's other server-side IDs when
+	// the primary one has no history at all; otherwise a Home profile imports
+	// no incremental watched state.
+	accountIDs := target.historyAccountIDs()
+	if len(accountIDs) == 0 {
+		return s.readPlexHistoryDeltaForAccount(ctx, target, 0, nil)
+	}
+	for _, accountID := range accountIDs {
+		rows, err := s.readPlexHistoryDeltaForAccount(ctx, target, accountID, accountIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		if accountID != target.serverAccountID() {
+			s.logger.DebugContext(ctx, "Plex history resolved through an alternate account ID", "component", "watch_sync_import", "operation", "read_history", "plex_account_id", target.plexAccountID, "history_account_id", accountID, "rows", len(rows))
+		}
+		return rows, nil
+	}
+	return nil, nil
+}
+
+func (s *Server) readPlexHistoryDeltaForAccount(ctx context.Context, target plexAccount, accountID int64, allowedAccountIDs []int64) ([]plexHistoryDeltaRow, error) {
 	const historyPageSize = 200
 	var rows []plexHistoryDeltaRow
 	var expectedTotal *int
 	for offset, page := 0, 0; page < maxPages; page++ {
 		query := url.Values{"sort": {"viewedAt:asc"}, "X-Plex-Container-Start": {fmt.Sprint(offset)}, "X-Plex-Container-Size": {fmt.Sprint(historyPageSize)}}
-		if accountID := target.serverAccountID(); accountID > 0 {
+		if accountID > 0 {
 			query.Set("accountID", fmt.Sprint(accountID))
 		}
 		var result struct {
@@ -517,7 +572,7 @@ func (s *Server) readPlexHistoryDelta(ctx context.Context, target plexAccount) (
 		}
 		expectedTotal = container.Total
 		for _, row := range container.Metadata {
-			if row.RatingKey == "" || !validPlexTimestamp(row.ViewedAt) || (target.serverAccountID() > 0 && row.AccountID > 0 && row.AccountID != target.serverAccountID()) {
+			if row.RatingKey == "" || !validPlexTimestamp(row.ViewedAt) || (row.AccountID > 0 && len(allowedAccountIDs) > 0 && !slices.Contains(allowedAccountIDs, row.AccountID)) {
 				return nil, errors.New("plex returned an invalid history row")
 			}
 			rows = append(rows, row)

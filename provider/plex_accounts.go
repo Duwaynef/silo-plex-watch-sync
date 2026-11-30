@@ -389,7 +389,50 @@ func (s *Server) adminHomeAccount(ctx context.Context, ownerToken, rawHomeUserID
 	if selected.UUID != "" && target.uuid != "" && selected.UUID != target.uuid {
 		return plexAccount{}, errors.New("switched Plex identity does not match the selected Home profile")
 	}
+	// Home switching uses the Plex Home user ID, while session, history and
+	// timeline routes filter on the server's own account row ID. Resolve it by
+	// the unique display name so history queries do not silently return zero
+	// rows for a Home profile.
+	serverAccountID, err := s.plexHomeServerAccountID(ctx, owner, *selected)
+	if err != nil {
+		return plexAccount{}, err
+	}
+	target.localAccountID = serverAccountID
 	return target, nil
+}
+
+// plexHomeServerAccountID maps a Plex Home profile to the matching
+// /accounts row on the server. Names are matched only when exactly one
+// non-owner row carries the profile's name; an ambiguous name stays
+// unresolved rather than risking another account's history.
+func (s *Server) plexHomeServerAccountID(ctx context.Context, owner plexAccount, profile plexHomeUser) (int64, error) {
+	var accounts struct {
+		MediaContainer struct {
+			Account []struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			} `json:"Account"`
+		} `json:"MediaContainer"`
+	}
+	if err := s.request(ctx, http.MethodGet, owner.url+"/accounts", owner.pmsToken, nil, nil, &accounts); err != nil {
+		return 0, err
+	}
+	names := plexHomeNames(profile)
+	var matches []int64
+	for _, account := range accounts.MediaContainer.Account {
+		// Account 1 is always the server owner, never a managed profile.
+		if account.ID <= 1 {
+			continue
+		}
+		if slices.Contains(names, normalizedPlexName(account.Name)) {
+			matches = append(matches, account.ID)
+		}
+	}
+	matches = uniqueInt64s(matches)
+	if len(matches) != 1 {
+		return 0, nil
+	}
+	return matches[0], nil
 }
 
 // mappingVerificationMessage explains why a mapped Plex account was refused, so

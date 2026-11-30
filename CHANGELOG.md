@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc2] - 2026-11-30
+
+### Fixed
+
+- Episodes imported from Plex keep their series identity. Plex's modern agent
+  returns only a `plex://show/...` URI on episode rows, so the plugin now
+  reads the show's IMDb, TMDB and TVDB IDs from the library's show listing.
+- Plex Home profiles query watched history with the server's own account row
+  ID, then fall back to the profile's other server-side IDs instead of
+  importing nothing.
+- Installed plugins re-read Plex watch state once after upgrading, so episodes
+  skipped by earlier releases are imported without reconnecting the provider.
+
 ## [0.1.0-rc1] - 2026-11-30
 
 ### Added
@@ -31,4 +44,5 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc2]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc2
 [0.1.0-rc1]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc1

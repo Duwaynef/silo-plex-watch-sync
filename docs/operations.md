@@ -29,7 +29,15 @@ The plugin matches a Silo media item to a Plex library item using IMDb, TMDB or 
 - Several exact candidates are ambiguous and skipped by default.
 - **Choose the first exact Plex match** selects the lowest Plex item ID when the administrator accepts that risk.
 
-Episodes retain series identity and season/episode coordinates as a fallback when the episode's own provider ID is unavailable.
+Episodes are matched by their own provider IDs first. When those are missing,
+the plugin falls back to the show's IMDb, TMDB or TVDB identity plus season and
+episode numbers. Plex's modern agent returns only a `plex://show/...` URI on an
+episode row, so the plugin reads each show's external IDs from the library's
+show listing during the same traversal.
+
+After an upgrade that changes watched-state interpretation, the plugin asks
+Silo for one complete Plex snapshot instead of resuming the stored cursor. The
+snapshot is idempotent and re-imports items an earlier release skipped.
 
 ## Idempotence and retries
 
