@@ -1796,7 +1796,42 @@ function incomingRow(mapping: ProfileMappingDraft): HTMLElement {
         createKey.disabled = false;
       }
     };
-    watchSync.append(createKey);
+    const keyActions = element("div", "", "actions");
+    keyActions.append(createKey);
+    if (mapping.watch_sync_key_set) {
+      const resync = element("button", "Full resync", "btn btn-secondary");
+      resync.type = "button";
+      resync.onclick = async () => {
+        if (
+          !window.confirm(
+            "Force a complete Plex snapshot for this profile on the next sync? Nothing is removed from Silo; already imported plays are ignored.",
+          )
+        ) {
+          return;
+        }
+        resync.disabled = true;
+        try {
+          const current = mappingValues(row);
+          await requestPlugin<{ status: string }>("/watch-resync", {
+            user_id: current.silo_id,
+            profile_id: current.profile_id,
+            plex_account_id: current.plex_id,
+            plex_account_type: current.plex_kind || "shared",
+            revision: config.revision || 0,
+          });
+          setNotice(
+            "#incoming-status",
+            "Full resync scheduled. Run Sync now in Silo; the next watched import will be a complete snapshot.",
+          );
+        } catch (error) {
+          setNotice("#incoming-status", (error as Error).message, true);
+        } finally {
+          resync.disabled = false;
+        }
+      };
+      keyActions.append(resync);
+    }
+    watchSync.append(keyActions);
     target.append(watchSync);
   }
   const direction = field(source, "Direction", "mapping-direction");

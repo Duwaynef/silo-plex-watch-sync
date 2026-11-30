@@ -162,6 +162,96 @@ func TestWatchSyncKeyAdminAPI(t *testing.T) {
 	}
 }
 
+func TestWatchSyncFullResyncForcesOneSnapshot(t *testing.T) {
+	s, _, _ := newLiveServer(t)
+	if err := s.updateAdminSyncState(context.Background(), func(state *adminSyncState) error {
+		state.Inbound.Enabled = true
+		state.Inbound.Rows = []inboundMapping{{PlexID: "1", Aliases: []string{"1"}, SiloID: "7", ProfileID: "p1"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state := readState(t, s)
+	created := adminRequest(t, s, http.MethodPost, "/admin/plex-sync/watch-key", map[string]any{
+		"csrf_token":        csrfFor(s),
+		"action":            "create",
+		"user_id":           "7",
+		"profile_id":        "p1",
+		"plex_account_id":   "1",
+		"plex_account_type": "owner",
+		"revision":          state.SettingsRevision,
+	})
+	if created.GetStatusCode() != http.StatusOK {
+		t.Fatalf("create key = %d: %s", created.GetStatusCode(), created.GetBody())
+	}
+	var keyResponse struct {
+		Key      string `json:"key"`
+		Revision int    `json:"revision"`
+	}
+	if err := json.Unmarshal(created.GetBody(), &keyResponse); err != nil {
+		t.Fatal(err)
+	}
+
+	resync := adminRequest(t, s, http.MethodPost, "/admin/plex-sync/watch-resync", map[string]any{
+		"csrf_token":        csrfFor(s),
+		"user_id":           "7",
+		"profile_id":        "p1",
+		"plex_account_id":   "1",
+		"plex_account_type": "owner",
+		"revision":          keyResponse.Revision,
+	})
+	if resync.GetStatusCode() != http.StatusOK {
+		t.Fatalf("full resync = %d: %s", resync.GetStatusCode(), resync.GetBody())
+	}
+	stored := readState(t, s).WatchSyncKeys[watchSyncKeyHash(keyResponse.Key)]
+	if stored.ForceSnapshot == "" {
+		t.Fatal("full-resync nonce was not stored")
+	}
+
+	response, err := s.ListRemoteState(context.Background(), &pluginv1.WatchSyncListRemoteStateRequest{
+		Context:    &pluginv1.WatchSyncAuthenticatedContext{Credentials: &pluginv1.WatchSyncCredentials{AccessToken: keyResponse.Key}},
+		Cursor:     encodeRemoteStateCursor(100),
+		StateKinds: []pluginv1.WatchSyncRemoteStateKind{pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.GetCompleteSnapshot() || remoteStateCursorNonce(response.GetNextCursor()) != stored.ForceSnapshot {
+		t.Fatalf("forced snapshot = %+v, nonce %q; want a complete snapshot carrying %q", response, response.GetNextCursor(), stored.ForceSnapshot)
+	}
+
+	// The host persisted the forced cursor: the marker is cleared on the next
+	// call, which then resumes an incremental traversal.
+	if _, err := s.ListRemoteState(context.Background(), &pluginv1.WatchSyncListRemoteStateRequest{
+		Context:    &pluginv1.WatchSyncAuthenticatedContext{Credentials: &pluginv1.WatchSyncCredentials{AccessToken: keyResponse.Key}},
+		Cursor:     response.GetNextCursor(),
+		StateKinds: []pluginv1.WatchSyncRemoteStateKind{pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cleared := readState(t, s).WatchSyncKeys[watchSyncKeyHash(keyResponse.Key)]; cleared.ForceSnapshot != "" {
+		t.Fatalf("full-resync marker was not cleared after the forced cursor returned: %+v", cleared)
+	}
+}
+
+func TestRemoteStateCursorNonceRoundTrip(t *testing.T) {
+	cursor := encodeRemoteStateCursorWithNonce(1700000000, "abc123")
+	value, err := decodeRemoteStateCursor(cursor)
+	if err != nil || value != 1700000000 {
+		t.Fatalf("cursor value = %d, %v", value, err)
+	}
+	if remoteStateCursorNonce(cursor) != "abc123" {
+		t.Fatalf("cursor nonce = %q", remoteStateCursorNonce(cursor))
+	}
+	if remoteStateCursorNeedsSnapshot(cursor) {
+		t.Fatal("a current-schema cursor with a nonce requested a snapshot")
+	}
+	combined := encodeCombinedRemoteCursor(cursor)
+	if nonce := remoteStateCursorNonceForKind(combined, pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_UNSPECIFIED); nonce != "abc123" {
+		t.Fatalf("combined cursor nonce = %q", nonce)
+	}
+}
+
 func TestWatchSyncRejectsUnusableKeys(t *testing.T) {
 	event := watchSyncTestEvent("key-check", pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_MARK_WATCHED, time.Unix(1700000000, 0))
 

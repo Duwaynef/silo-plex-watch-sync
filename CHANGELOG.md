@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-rc6] - 2026-11-30
+
+### Added
+
+- **Full resync** action beside each profile's watch-sync key. It schedules
+  one complete Plex watched-state snapshot for that profile only on its next
+  watch-provider sync.
+
+### Fixed
+
+- The forced snapshot is cleared only when Silo sends back the cursor produced
+  by that snapshot, so a failed import is retried as a snapshot instead of
+  silently resuming an old cursor.
+
 ## [0.1.0-rc5] - 2026-11-30
 
 ### Changed
@@ -81,6 +95,7 @@ All notable changes to this project are documented here. The format follows
 - Shared Plex accounts and Plex Home profiles use the correct PMS account IDs.
 - Pending Silo key revocations send the guarded-delete `If-Match` header.
 
+[0.1.0-rc6]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc6
 [0.1.0-rc5]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc5
 [0.1.0-rc4]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc4
 [0.1.0-rc3]: https://github.com/buzzromain/silo-plex-watch-sync/releases/tag/v0.1.0-rc3

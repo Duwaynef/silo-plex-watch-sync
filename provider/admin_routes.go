@@ -68,6 +68,8 @@ func (s *Server) Handle(ctx context.Context, req *pluginv1.HandleHTTPRequest) (r
 		return s.handleAdminConfigSave(ctx, req), nil
 	case req.GetMethod() == http.MethodPost && path == "/admin/plex-sync/watch-key":
 		return s.handleAdminWatchSyncKey(ctx, req), nil
+	case req.GetMethod() == http.MethodPost && path == "/admin/plex-sync/watch-resync":
+		return s.handleAdminWatchSyncResync(ctx, req), nil
 	default:
 		return jsonHTTP(http.StatusNotFound, map[string]string{"error": "not found"}), nil
 	}

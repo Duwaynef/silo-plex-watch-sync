@@ -28,6 +28,10 @@ type watchSyncKey struct {
 	ServerID        string    `json:"server_id,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	LastExchangedAt time.Time `json:"last_exchanged_at,omitempty"`
+	// ForceSnapshot is a one-shot nonce. ListRemoteState ignores the stored
+	// cursor and returns a cursor carrying the nonce; it is cleared only once
+	// the host sends that cursor back, i.e. after a successful import.
+	ForceSnapshot string `json:"force_snapshot,omitempty"`
 }
 
 type watchSyncImportSummary struct {

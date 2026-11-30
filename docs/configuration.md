@@ -91,6 +91,10 @@ Only a SHA-256 hash of the key is persisted. The key is bound to the Silo user, 
 
 Silo exports the profile's completed history on the first sync. Plays that predate key creation by more than ten minutes are skipped so connecting a profile does not backfill old positions over newer Plex state. The skip appears in **Activity**.
 
+**Full resync** beside the connection key schedules one complete Plex snapshot
+for that profile on its next watch-provider sync. It re-reads watched state
+only; local Silo history is never deleted.
+
 Do not also enable Silo's built-in Plex watch provider for the same profile. Plex → Silo is covered by Silo's native Watch Provider import and webhooks; enabling both can duplicate or conflict.
 
 ## 4. Live sync Silo → Plex

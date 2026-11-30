@@ -75,7 +75,7 @@ func TestRuntimeManifest(t *testing.T) {
 
 	routes := got.GetHttpRoutes()
 	wantRouteIDs := []string{
-		"plex-sync-page", "plex-sync-config-get", "plex-sync-logs-get", "plex-sync-config-post", "plex-sync-watch-key",
+		"plex-sync-page", "plex-sync-config-get", "plex-sync-logs-get", "plex-sync-config-post", "plex-sync-watch-key", "plex-sync-watch-resync",
 		"plex-sync-silo-api", "plex-sync-auth-start", "plex-sync-auth-poll", "plex-sync-auth-select-server",
 		"plex-sync-profiles", "plex-sync-plex-accounts", "plex-sync-plex-webhooks",
 		"plex-sync-connection-check", "plex-sync-connection-disconnect", "plex-sync-activity-clear", "plex-sync-incoming-webhook",

@@ -53,9 +53,19 @@ func (s *Server) ListRemoteState(ctx context.Context, req *pluginv1.WatchSyncLis
 	if !ok {
 		return &pluginv1.WatchSyncListRemoteStateResponse{Fault: invalidRequest("Request supported remote-state families: WATCHED and PROGRESS.")}, nil
 	}
-	state, key, mapping, err := s.lookupWatchSyncKey(ctx, req.GetContext().GetCredentials().GetAccessToken())
+	rawKey := req.GetContext().GetCredentials().GetAccessToken()
+	state, key, mapping, err := s.lookupWatchSyncKey(ctx, rawKey)
 	if err != nil {
 		return &pluginv1.WatchSyncListRemoteStateResponse{Fault: invalidCredential("Unknown or revoked Plex watch-sync key.")}, nil
+	}
+	forceSnapshotNonce := key.ForceSnapshot
+	if forceSnapshotNonce != "" && remoteStateCursorNonceForKind(req.GetCursor(), kind) == forceSnapshotNonce {
+		// The host persisted the cursor produced by the forced snapshot, so
+		// the import completed and the marker can be cleared.
+		if err := s.clearWatchSyncForceSnapshot(ctx, rawKey); err != nil {
+			s.logger.WarnContext(ctx, "Plex full-resync marker could not be cleared", "component", "watch_sync_import", "operation", "clear_resync", "plex_account_id", key.PlexAccountID, "error", safeDiagnosticCause(err.Error()))
+		}
+		forceSnapshotNonce = ""
 	}
 	recordFault := func(fault *pluginv1.WatchSyncFault) {
 		if fault == nil {
@@ -106,7 +116,7 @@ func (s *Server) ListRemoteState(ctx context.Context, req *pluginv1.WatchSyncLis
 			s.deleteWatchSyncRemotePage(traversal.parentToken)
 		}
 	} else {
-		items, nextCursor, complete, warnings, buildErr := s.buildWatchSyncRemoteState(ctx, target, kind, req.GetCursor())
+		items, nextCursor, complete, warnings, buildErr := s.buildWatchSyncRemoteStateForced(ctx, target, kind, req.GetCursor(), forceSnapshotNonce)
 		if buildErr != nil {
 			fault := faultFor(buildErr)
 			recordFault(fault)
@@ -409,7 +419,12 @@ func (s *Server) storeWatchSyncRemotePage(traversal watchSyncRemoteTraversal) (s
 }
 
 func (s *Server) buildWatchSyncRemoteState(ctx context.Context, target plexAccount, kind pluginv1.WatchSyncRemoteStateKind, cursor string) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
-	if kind == pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED && !remoteStateCursorNeedsSnapshot(cursor) {
+	return s.buildWatchSyncRemoteStateForced(ctx, target, kind, cursor, "")
+}
+
+func (s *Server) buildWatchSyncRemoteStateForced(ctx context.Context, target plexAccount, kind pluginv1.WatchSyncRemoteStateKind, cursor, forceNonce string) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
+	forceSnapshot := forceNonce != "" || remoteStateCursorNeedsSnapshot(cursor)
+	if kind == pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED && !forceSnapshot {
 		return s.buildWatchedDelta(ctx, target, cursor)
 	}
 	library, err := s.cachedPlexLibrary(ctx, target)
@@ -417,7 +432,7 @@ func (s *Server) buildWatchSyncRemoteState(ctx context.Context, target plexAccou
 		return nil, "", false, nil, err
 	}
 	if kind == pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_UNSPECIFIED {
-		return combinedWatchSyncRemoteState(ctx, s, target, library, cursor)
+		return combinedWatchSyncRemoteStateForced(ctx, s, target, library, cursor, forceNonce)
 	}
 	byRatingKey := make(map[string]plexItem, len(library))
 	for _, item := range library {
@@ -430,7 +445,7 @@ func (s *Server) buildWatchSyncRemoteState(ctx context.Context, target plexAccou
 		return items, nextCursor, true, warnings, nil
 	}
 	items, warnings, watermark := watchedSnapshotRemoteStates(target, library, s.now().Unix())
-	return items, encodeRemoteStateCursor(watermark), true, warnings, nil
+	return items, encodeRemoteStateCursorFor(watermark, forceNonce), true, warnings, nil
 }
 
 // buildWatchedDelta reads only Plex items whose lastViewedAt is at or after
@@ -581,6 +596,10 @@ func decodeCombinedRemoteCursor(cursor string) (string, error) {
 }
 
 func combinedWatchSyncRemoteState(ctx context.Context, s *Server, target plexAccount, library []plexItem, cursor string) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
+	return combinedWatchSyncRemoteStateForced(ctx, s, target, library, cursor, "")
+}
+
+func combinedWatchSyncRemoteStateForced(ctx context.Context, s *Server, target plexAccount, library []plexItem, cursor, forceNonce string) ([]*pluginv1.WatchSyncRemoteState, string, bool, []string, error) {
 	byRatingKey := make(map[string]plexItem, len(library))
 	for _, item := range library {
 		if item.RatingKey != "" {
@@ -590,7 +609,7 @@ func combinedWatchSyncRemoteState(ctx context.Context, s *Server, target plexAcc
 	var watched []*pluginv1.WatchSyncRemoteState
 	var watchedWarnings []string
 	var nextWatched string
-	complete := cursor == ""
+	complete := cursor == "" || forceNonce != ""
 	var watchedCursor string
 	if !complete {
 		decodedCursor, err := decodeCombinedRemoteCursor(cursor)
@@ -605,7 +624,7 @@ func combinedWatchSyncRemoteState(ctx context.Context, s *Server, target plexAcc
 	if complete {
 		var watermark int64
 		watched, watchedWarnings, watermark = watchedSnapshotRemoteStates(target, library, s.now().Unix())
-		nextWatched = encodeRemoteStateCursor(watermark)
+		nextWatched = encodeRemoteStateCursorFor(watermark, forceNonce)
 	} else {
 		watermark, err := decodeRemoteStateCursor(watchedCursor)
 		if err != nil {
@@ -659,21 +678,43 @@ func encodeRemoteStateCursor(value int64) string {
 	return encodeRemoteStateCursorVersion(remoteStateCursorSchema, value)
 }
 
-func decodeRemoteStateCursorVersion(cursor string) (int64, int, error) {
+func encodeRemoteStateCursorWithNonce(value int64, nonce string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("v%df:%s:%d", remoteStateCursorSchema, nonce, value)))
+}
+
+func encodeRemoteStateCursorFor(value int64, nonce string) string {
+	if nonce == "" {
+		return encodeRemoteStateCursor(value)
+	}
+	return encodeRemoteStateCursorWithNonce(value, nonce)
+}
+
+func decodeRemoteStateCursorVersion(cursor string) (int64, int, string, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return 0, 0, errors.New("invalid remote-state cursor")
+		return 0, 0, "", errors.New("invalid remote-state cursor")
 	}
+	text := string(decoded)
 	var value int64
 	var version int
-	if _, err := fmt.Sscanf(string(decoded), "v%d:%d", &version, &value); err != nil || value <= 0 || version < 1 || version > remoteStateCursorSchema || encodeRemoteStateCursorVersion(version, value) != cursor {
-		return 0, 0, errors.New("invalid remote-state cursor")
+	if strings.HasPrefix(text, fmt.Sprintf("v%df:", remoteStateCursorSchema)) {
+		parts := strings.Split(text, ":")
+		if len(parts) != 3 || parts[1] == "" {
+			return 0, 0, "", errors.New("invalid remote-state cursor")
+		}
+		if _, err := fmt.Sscanf(parts[2], "%d", &value); err != nil || value <= 0 || encodeRemoteStateCursorWithNonce(value, parts[1]) != cursor {
+			return 0, 0, "", errors.New("invalid remote-state cursor")
+		}
+		return value, remoteStateCursorSchema, parts[1], nil
 	}
-	return value, version, nil
+	if _, err := fmt.Sscanf(text, "v%d:%d", &version, &value); err != nil || value <= 0 || version < 1 || version > remoteStateCursorSchema || encodeRemoteStateCursorVersion(version, value) != cursor {
+		return 0, 0, "", errors.New("invalid remote-state cursor")
+	}
+	return value, version, "", nil
 }
 
 func decodeRemoteStateCursor(cursor string) (int64, error) {
-	value, _, err := decodeRemoteStateCursorVersion(cursor)
+	value, _, _, err := decodeRemoteStateCursorVersion(cursor)
 	return value, err
 }
 
@@ -681,8 +722,25 @@ func remoteStateCursorNeedsSnapshot(cursor string) bool {
 	if cursor == "" {
 		return true
 	}
-	_, version, err := decodeRemoteStateCursorVersion(cursor)
+	_, version, _, err := decodeRemoteStateCursorVersion(cursor)
 	return err == nil && version < remoteStateCursorSchema
+}
+
+func remoteStateCursorNonce(cursor string) string {
+	_, _, nonce, err := decodeRemoteStateCursorVersion(cursor)
+	if err != nil {
+		return ""
+	}
+	return nonce
+}
+
+func remoteStateCursorNonceForKind(cursor string, kind pluginv1.WatchSyncRemoteStateKind) string {
+	if kind == pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_UNSPECIFIED {
+		if watched, err := decodeCombinedRemoteCursor(cursor); err == nil {
+			return remoteStateCursorNonce(watched)
+		}
+	}
+	return remoteStateCursorNonce(cursor)
 }
 
 type plexHistoryDeltaRow struct {

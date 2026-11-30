@@ -20,6 +20,15 @@ type watchSyncKeyRequest struct {
 	Revision        int    `json:"revision"`
 }
 
+type watchSyncResyncRequest struct {
+	CSRFToken       string `json:"csrf_token"`
+	UserID          string `json:"user_id"`
+	ProfileID       string `json:"profile_id"`
+	PlexAccountID   string `json:"plex_account_id"`
+	PlexAccountType string `json:"plex_account_type"`
+	Revision        int    `json:"revision"`
+}
+
 // handleAdminWatchSyncKey creates or revokes the opaque API key the Silo host
 // uses for its native watch-sync connection to one mapped Plex account.
 func (s *Server) handleAdminWatchSyncKey(ctx context.Context, req *pluginv1.HandleHTTPRequest) *pluginv1.HandleHTTPResponse {
@@ -87,4 +96,82 @@ func (s *Server) handleAdminWatchSyncKey(ctx context.Context, req *pluginv1.Hand
 	default:
 		return jsonHTTP(http.StatusBadRequest, map[string]string{"error": "Unknown watch-sync key action."})
 	}
+}
+
+// handleAdminWatchSyncResync schedules one complete Plex snapshot for a single
+// watch-sync connection. The nonce makes the request retry-safe: the flag is
+// cleared only when Silo sends back the cursor produced by the snapshot.
+func (s *Server) handleAdminWatchSyncResync(ctx context.Context, req *pluginv1.HandleHTTPRequest) *pluginv1.HandleHTTPResponse {
+	var input watchSyncResyncRequest
+	if json.Unmarshal(req.GetBody(), &input) != nil {
+		return jsonHTTP(http.StatusBadRequest, map[string]string{"error": "Invalid full-resync request."})
+	}
+	state, err := s.readAdminSyncState(ctx)
+	if err != nil {
+		return jsonHTTP(http.StatusServiceUnavailable, map[string]string{"error": "Plex configuration is unavailable."})
+	}
+	mapping, ok := findWatchSyncMapping(state, input.UserID, input.ProfileID, input.PlexAccountID, input.PlexAccountType)
+	if !ok {
+		return jsonHTTP(http.StatusBadRequest, map[string]string{"error": "Save this Plex account mapping before forcing a full resync."})
+	}
+	hash, found := watchSyncKeyForMapping(state, mapping)
+	if !found {
+		return jsonHTTP(http.StatusBadRequest, map[string]string{"error": "Create and connect this profile's watch-sync key before forcing a full resync."})
+	}
+	nonce, err := randomConnectionScope()
+	if err != nil {
+		return jsonHTTP(http.StatusInternalServerError, map[string]string{"error": "The full-resync marker could not be generated."})
+	}
+	s.adminWrites.Lock()
+	defer s.adminWrites.Unlock()
+	err = s.updateAdminSyncState(ctx, func(current *adminSyncState) error {
+		if input.Revision != 0 && current.SettingsRevision != input.Revision {
+			return errSettingsConflict
+		}
+		key, ok := current.WatchSyncKeys[hash]
+		if !ok {
+			return errWatchSyncKeyUnknown
+		}
+		key.ForceSnapshot = nonce
+		current.WatchSyncKeys[hash] = key
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errSettingsConflict) {
+			return jsonHTTP(http.StatusConflict, map[string]string{"error": err.Error()})
+		}
+		return jsonHTTP(http.StatusServiceUnavailable, map[string]string{"error": "The full-resync request could not be saved."})
+	}
+	return jsonHTTP(http.StatusOK, map[string]string{"status": "scheduled"})
+}
+
+func findWatchSyncMapping(state adminSyncState, userID, profileID, plexAccountID, plexAccountType string) (outboundMapping, bool) {
+	kind := strings.TrimSpace(plexAccountType)
+	if kind == "" {
+		kind = "shared"
+	}
+	for _, candidate := range state.Mappings {
+		candidateKind := strings.TrimSpace(candidate.PlexAccountType)
+		if candidateKind == "" {
+			candidateKind = "shared"
+		}
+		if candidate.UserID == userID && candidate.ProfileID == profileID &&
+			candidate.PlexAccountID == plexAccountID && candidateKind == kind {
+			return candidate, true
+		}
+	}
+	return outboundMapping{}, false
+}
+
+func (s *Server) clearWatchSyncForceSnapshot(ctx context.Context, raw string) error {
+	hash := watchSyncKeyHash(strings.TrimSpace(raw))
+	return s.updateAdminSyncState(ctx, func(state *adminSyncState) error {
+		key, found := state.WatchSyncKeys[hash]
+		if !found || key.ForceSnapshot == "" {
+			return nil
+		}
+		key.ForceSnapshot = ""
+		state.WatchSyncKeys[hash] = key
+		return nil
+	})
 }

@@ -1,6 +1,6 @@
 {
   "plugin_id": "community.silo-plex-watch-sync",
-  "version": "0.1.0-rc5",
+  "version": "0.1.0-rc6",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "supported_platforms": [
@@ -148,6 +148,12 @@
       "id": "plex-sync-watch-key",
       "method": "POST",
       "path": "/admin/plex-sync/watch-key",
+      "access": "admin"
+    },
+    {
+      "id": "plex-sync-watch-resync",
+      "method": "POST",
+      "path": "/admin/plex-sync/watch-resync",
       "access": "admin"
     },
     {
